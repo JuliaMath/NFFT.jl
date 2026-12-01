@@ -200,7 +200,8 @@ precision; the grid positions themselves were computed in double precision. Each
   time are unsigned; atomics are relaxed. On Apple GPUs 64-bit and signed divisions, and atomics
   with sequential consistency, each cost a factor of 2 to 10 in the kernels concerned.
 - **FFT**: through AbstractFFTs, so the GPU package provides it (cuFFT, rocFFT, Metal), or FFTL's
-  KernelAbstractions kernels (`fft = FFTLBackend()`), out of place into a second grid.
+  KernelAbstractions kernels (`fft = FFTLBackend()`), out of place into a second grid, with the
+  padded grid as scratch; in 3D one pass per dimension over the lines that hold modes.
 
 ## Measuring the techniques
 

@@ -46,9 +46,9 @@ the same pure-Julia FFT as on the CPU.
 p = plan_nfft(k, (256, 256); storage=CuArray, fft=FFTLBackend())
 ```
 
-FFTL's GPU plans write into a second grid of the same size, so a plan with `FFTLBackend()` holds
-one more grid on the device. In 3D the FFT of the GPU package transforms only the slabs that hold
-modes, FFTL's the whole grid.
+FFTL's GPU plans write into a second grid of the same size and share one scratch array, the padded
+grid of the resampling. A plan with `FFTLBackend()` therefore holds one more grid on the device than
+one with the FFT of the GPU package. In 3D both transform only the lines that hold modes.
 
 The options `tilesize` and `gridsize` belong to the CPU code; GPU plans reject them. Timings are on the
 [Performance](@ref "On GPUs") page, the kernels are explained in [How NFFT.jl Works](@ref "GPUs").
