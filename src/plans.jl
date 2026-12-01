@@ -20,7 +20,7 @@ out_ndims(::NTuple{D,Int}, kwargs) where {D} = Val(out_ndims(Val(D), get(kwargs,
 function fast_plan(::Type{P}, k::AbstractMatrix, N::NTuple{D,Int}, g::GenericOptions{T}, ::Val{R}=Val(D - length(g.dims) + 1);
                    window=:auto, W=nothing, σ=nothing, fft=nothing, tilesize=nothing, gridsize=nothing,
                    measure=false) where {P,D,T,R}
-  fft = cpu_options(g.storage, fft, tilesize, gridsize)
+  fft = fft_option(g.storage, fft, tilesize, gridsize)
   k = fold_nodes(P, k)
   dims = g.dims; Nd = N[dims]; J = size(k, 2)
   kernels = select_kernels(window, W, σ, g.reltol, error_size(P, Nd), J, T; Ncost=Nd, fft,
@@ -188,13 +188,18 @@ function check_range(k, lo, hi, msg)
   nothing
 end
 
-# The FFT backend, the tile size and the grid size are options of the CPU code; plans on a device
-# reject them instead of ignoring them.
-function cpu_options(storage, fft, tilesize, gridsize)
-  storage <: Array || (fft === nothing && tilesize === nothing && gridsize === nothing) ||
-    throw(ArgumentError("the options fft, tilesize and gridsize are not supported with storage = $storage"))
-  something(fft, FFTLBackend())
+# The FFT backend of a plan. The tile size and the grid size are options of the CPU code; plans on
+# a device reject them instead of ignoring them. On a device the FFT is FFTL's or the array type's
+# (AbstractFFTs).
+function fft_option(storage, fft, tilesize, gridsize)
+  storage <: Array && return something(fft, FFTLBackend())
+  tilesize === nothing && gridsize === nothing ||
+    throw(ArgumentError("the options tilesize and gridsize are not supported with storage = $storage"))
+  fft === nothing || fft isa Union{FFTLBackend,AbstractFFTsBackend} ||
+    throw(ArgumentError("storage = $storage supports fft = FFTLBackend() or AbstractFFTsBackend(), got $fft"))
+  something(fft, default_device_fft(storage))
 end
+default_device_fft(storage) = AbstractFFTsBackend()
 
 # The grid size of a plan: `nothing` (from σ and W, see `grid_size`) or Ñ per dimension of dims. A
 # given Ñ must hold the oversampled modes (Ñ ≥ σN, the window is designed for σ) and the halo (Ñ ≥ W).

@@ -154,7 +154,7 @@ function make_core(::Type{<:RNFFTPlan}, k, Nd, kernel::KernelEntry, ::Type{T}, f
                    storage, L1, L3) where {T}
   φ = window_function(kernel)
   Ñ = grid_size(kernel.σ, Nd, kernel.W)
-  storage <: Array || return device_rnfft_core(storage, k, Nd, Ñ, kernel.W, φ, T, nthreads, L1, L3)
+  storage <: Array || return device_rnfft_core(storage, k, Nd, Ñ, kernel.W, φ, T, nthreads, L1, L3, fft)
   RNFFTCore(k, Nd, Ñ, kernel.W, φ, T, fft, tilesize, nthreads)
 end
 

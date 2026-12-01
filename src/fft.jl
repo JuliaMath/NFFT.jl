@@ -49,6 +49,17 @@ buffer.
 """
 struct FFTABackend <: AbstractFFTBackend end
 
+"""
+    AbstractFFTsBackend()
+
+The FFT that a GPU array type provides through AbstractFFTs: cuFFT (CUDA), rocFFT (AMDGPU), Metal's
+FFT. For plans with a GPU array type as `storage` only; `FFTLBackend()` runs on the same devices
+through FFTL's KernelAbstractions kernels.
+"""
+struct AbstractFFTsBackend <: AbstractFFTBackend end
+
+pass_plan(::AbstractFFTsBackend, args...) =
+  throw(ArgumentError("AbstractFFTsBackend is for plans with a GPU array type as storage"))
 pass_plan(fft::AbstractFFTBackend, args...) =
   throw(ArgumentError("the FFT backend $(nameof(typeof(fft))) is not available; load FFTW for FFTWBackend, FFTA for FFTABackend"))
 apply_pass!(plan, v) = (plan * v; nothing)

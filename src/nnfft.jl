@@ -91,7 +91,7 @@ NNFFTPlan(k::AbstractVecOrMat, y::AbstractVecOrMat, N::Dims...; kwargs...) = pla
 
 function NNFFTPlan(k::AbstractMatrix, y::AbstractMatrix, g::GenericOptions{T}; N=(size(y, 2),), window=:auto,
                    W=nothing, σ=nothing, fft=nothing) where {T}
-  cpu_options(g.storage, fft, nothing, nothing)
+  fft_option(g.storage, fft, nothing, nothing)
   kc = Array{wide(T)}(k); yc = Array{wide(T)}(y)
   all(isfinite, kc) && all(isfinite, yc) || throw(ArgumentError("nodes must be finite"))
   nnfft_plan(Val(size(kc, 1)), k, y, kc, yc, g, N; window, W, σ, fft)
@@ -106,7 +106,7 @@ function nnfft_plan(::Val{D}, k, y, kc, yc, g::GenericOptions{T}, Nin::NTuple{M,
   ys, xs, pre, post = nnfft_nodes(Val(D), kc, yc, y0, k0, K, outer, n, φ, g.nthreads)
   core = g.storage <: Array ?
     NFFTCore(ys, n, n, outer.W, φ, T, nothing, nothing, g.nthreads) :
-    device_core(g.storage, ys, n, n, outer.W, φ, T, g.nthreads, 1, 1; fft=false)
+    device_core(g.storage, ys, n, n, outer.W, φ, T, g.nthreads, 1, 1, nothing)
   # the kernel is fixed by the choice above; below the reachable error the tolerance only must stay positive
   inner = plan_nfft(NFFTBackend(), xs, n; reltol=max((g.reltol - acc.outer) / outer.amp, Float64(eps(wide(T)))), eltype=T, storage=g.storage,
                     nthreads=g.nthreads, window=e2.window, W=e2.W, σ=e2.σ, fft)

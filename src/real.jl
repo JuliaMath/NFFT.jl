@@ -356,7 +356,7 @@ function make_core(P::Type{<:RealPlan}, k, Nd, kernel::KernelEntry, ::Type{T}, f
   S = kind(P)
   Ñv = grid_size(kernel.σ, virtual_size(S, Nd), kernel.W)
   φ = window_function(kernel)
-  storage <: Array || return device_real_core(Val(S), storage, k, Nd, Ñv, kernel.W, φ, T, nthreads, L1, L3)
+  storage <: Array || return device_real_core(Val(S), storage, k, Nd, Ñv, kernel.W, φ, T, nthreads, L1, L3, fft)
   RealCore{S}(k, Nd, Ñv, kernel.W, φ, T, fft, tilesize, nthreads)
 end
 

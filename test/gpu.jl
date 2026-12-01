@@ -9,7 +9,10 @@ isdefined(@__MODULE__, :relerr) || include("contract.jl")   # relerr, allowed (o
 # Options for a CPU plan with the kernel of plan p: GPU and CPU have different cost models.
 same_kernel(p) = (; window=p.kernel.window, W=p.kernel.W, σ=p.kernel.σ)
 
-@testset "GPU $arrayType" for arrayType in arrayTypes
+# both FFTs on the device unless the backend file restricts them
+isdefined(@__MODULE__, :fftBackends) || (fftBackends = [AbstractFFTsBackend(), FFTLBackend()])
+
+@testset "GPU $arrayType, $(nameof(typeof(fft)))" for arrayType in arrayTypes, fft in fftBackends
   @testset "$T, N = $N" for T in floatTypes, N in [(256,), (32, 32), (12, 12, 12)]
     Random.seed!(1)
     D = length(N)
@@ -17,7 +20,7 @@ same_kernel(p) = (; window=p.kernel.window, W=p.kernel.W, σ=p.kernel.σ)
     k = rand(T, D, J) .- T(1 // 2)
     reltol = T == Float32 ? 1e-5 : 1e-9
 
-    p = plan_nfft(k, N; reltol, storage=arrayType)
+    p = plan_nfft(k, N; reltol, storage=arrayType, fft)
     pcpu = plan_nfft(k, N; reltol, same_kernel(p)...)
     pndft = NDFTPlan(k, N)
 
@@ -52,11 +55,11 @@ same_kernel(p) = (; window=p.kernel.window, W=p.kernel.W, σ=p.kernel.σ)
     @test_throws ArgumentError plan_nfft(k, N; reltol, storage=arrayType, fft=NFFT.FFTWBackend())
 
     # measure: one of the candidates, timed on the device
-    q = plan_nfft(k, N; reltol, storage=arrayType, measure=true)
+    q = plan_nfft(k, N; reltol, storage=arrayType, measure=true, fft)
     @test relerr(Array(q * arrayType(f)), pndft * f) < 10 * accuracy(q)
 
     # storage defaults to the array type of the nodes
-    q = plan_nfft(arrayType(k), N; reltol)
+    q = plan_nfft(arrayType(k), N; reltol, fft)
     @test relerr(Array(q * arrayType(f)), y) < 100 * eps(T)
   end
 
@@ -67,7 +70,7 @@ same_kernel(p) = (; window=p.kernel.window, W=p.kernel.W, σ=p.kernel.σ)
     J = 500
     k = rand(T, Dd, J) .- T(1 // 2)
     reltol = T == Float32 ? 1e-5 : 1e-9
-    p = plan_nfft(k, N; dims, reltol, storage=arrayType)
+    p = plan_nfft(k, N; dims, reltol, storage=arrayType, fft)
     pcpu = plan_nfft(k, N; dims, reltol, same_kernel(p)...)
     f = randn(Complex{T}, N)
     fHat = randn(Complex{T}, size_out(pcpu))
@@ -85,7 +88,7 @@ same_kernel(p) = (; window=p.kernel.window, W=p.kernel.W, σ=p.kernel.σ)
     reltol = T == Float32 ? 1e-5 : 1e-9
     if name == "rnfft"
       k = rand(T, Dd, J) .- T(1 // 2)
-      p = plan_rnfft(k, N; dims, reltol, storage=arrayType)
+      p = plan_rnfft(k, N; dims, reltol, storage=arrayType, fft)
       pcpu = plan_rnfft(k, N; dims, reltol, same_kernel(p)...)
       x = randn(Complex{T}, size_in(pcpu))
       y = randn(T, size_out(pcpu))
@@ -93,7 +96,7 @@ same_kernel(p) = (; window=p.kernel.window, W=p.kernel.W, σ=p.kernel.σ)
     else
       k = rand(T, Dd, J) ./ 2
       plan = name == "nfct" ? plan_nfct : plan_nfst
-      p = plan(k, N; dims, reltol, storage=arrayType)
+      p = plan(k, N; dims, reltol, storage=arrayType, fft)
       pcpu = plan(k, N; dims, reltol, same_kernel(p)...)
       x = randn(T, N)
       y = randn(T, size_out(pcpu))
@@ -108,13 +111,13 @@ same_kernel(p) = (; window=p.kernel.window, W=p.kernel.W, σ=p.kernel.σ)
     y = (rand(T, D, 200) .- T(0.3)) .* 6 .+ 1
     k = (rand(T, D, 300) .- T(0.6)) .* 12
     reltol = T == Float32 ? 1e-4 : 1e-9
-    p = plan_nnfft(k, y; reltol, storage=arrayType)
+    p = plan_nnfft(k, y; reltol, storage=arrayType, fft)
     pcpu = plan_nnfft(k, y; reltol)
     f = randn(Complex{T}, 200); v = randn(Complex{T}, 300)
     @test relerr(Array(p * arrayType(f)), pcpu * f) < 100 * eps(T) * pcpu.outer.amp
     @test relerr(Array(adjoint(p) * arrayType(v)), adjoint(pcpu) * v) < 100 * eps(T) * pcpu.outer.amp
     # batch dimensions
-    pb = plan_nnfft(k, y, (2, 200, 3); dims=2, reltol, storage=arrayType)
+    pb = plan_nnfft(k, y, (2, 200, 3); dims=2, reltol, storage=arrayType, fft)
     F = randn(Complex{T}, 2, 200, 3)
     @test relerr(Array(pb * arrayType(F))[2, :, 3], pcpu * F[2, :, 3]) < 100 * eps(T) * pcpu.outer.amp
   end
@@ -125,7 +128,7 @@ same_kernel(p) = (; window=p.kernel.window, W=p.kernel.W, σ=p.kernel.σ)
     T = first(floatTypes)
     grid(n) = T.((0:n-1) / n .- 1 // 2)
     nodes = reduce(hcat, [[x; y] for x in grid(N[1]), y in grid(N[2])])
-    p = plan_nfft(nodes, N; reltol = T == Float32 ? 1e-5 : 1e-8, storage=arrayType)
+    p = plan_nfft(nodes, N; reltol = T == Float32 ? 1e-5 : 1e-8, storage=arrayType, fft)
     weights = Array(sdc(p; iters=10))
     @test weights ≈ fill(T(1 / prod(N)), length(weights)) rtol = 1e-3
   end
