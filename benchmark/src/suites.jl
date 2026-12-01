@@ -166,7 +166,7 @@ const SIGMA_SIZES_SPARSE = Dict(1 => [2^20], 2 => [1024, 1024], 3 => [64, 64, 64
 const SIGMA_SIZES_NOT2 = Dict(1 => [60000], 2 => [240, 240], 3 => [30, 30, 30])
 const SIGMA_DENSITIES = [0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100]
 const SIGMA_TABLE = round.(1.2:0.05:2.5; digits=2)
-sigma_cases(o) = [(D, N, ρ, T, tol) for D in opt(o, :dims, [1, 2, 3]) for ρ in SIGMA_DENSITIES
+sigma_cases(o) = [(D, N, ρ, T, tol) for D in opt(o, :dims, [1, 2, 3]) for ρ in opt(o, :densities, SIGMA_DENSITIES)
                   for N in [ρ >= 0.3 ? [SIGMA_SIZES[D]] : []; ρ <= 1 ? [SIGMA_SIZES_SPARSE[D]] : [];
                             ρ in (0.1, 1, 10) ? [SIGMA_SIZES_NOT2[D]] : []]
                   for T in opt(o, :T, ["Float64", "Float32"])

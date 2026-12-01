@@ -23,7 +23,7 @@ function parse_opts(args)
       o[:save] = true; i += 1; continue
     elseif startswith(a, "--")
       v = split(args[i+1], ","); k = Symbol(a[3:end])
-      o[k] = k in (:dims, :threads, :rounds) ? parse.(Int, v) : k in (:tols, :budget) ? parse.(Float64, v) :
+      o[k] = k in (:dims, :threads, :rounds) ? parse.(Int, v) : k in (:tols, :budget, :densities) ? parse.(Float64, v) :
              String.(v)
       k == :budget && (o[k] = o[k][1])
       i += 2

@@ -135,6 +135,11 @@ const GPU_COST_F64 = Dict(1 => [0.0640, 0.0, 1.01e-7, 1.25e-6, 0.0],
 NFFT.default_cost(::Type{<:AbstractGPUArray}, T) = GPU_COST
 NFFT.default_cost(::Type{<:AbstractGPUArray}, ::Type{Float64}) = GPU_COST_F64
 NFFT.device_cost(S::Type{<:AbstractGPUArray}, T, W, M, J, D) = NFFT.model_cost(S, T, W, M, J, D)
+# Widths whose subproblem tiles do not fit into local memory fall back to the tile kernel or to
+# global atomics: on an M1 Max (Float32, 3D, W = 14) 6–26× slower than the best kernel that fits.
+# Float64 in 3D has no subproblems at all, so there every width is as good.
+NFFT.device_preferred_width(::Type{<:AbstractGPUArray}, T, W, D) =
+  sub_edges(D, W, T) !== nothing || sub_edges(D, 1, T) === nothing
 
 # JLArrays (tests) run synchronously and have no `synchronize`
 function NFFT.synchronize(x::AbstractGPUArray)
