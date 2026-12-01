@@ -242,9 +242,24 @@ end
 # grid starting after `o`. Fully unrolled: with loops the weights are indexed at run time and go to
 # local memory (on CUDA 2–3× slower in Float64 from W = 10).
 # Accumulated term by term: a sum over a tuple of the terms keeps all of them live.
-@generated function gather(g, o, base, ws, str, ::Val{D}, ::Val{W}) where {D,W}
+@inline gather(g, o, base, ws, str, ::Val{D}, ::Val{W}) where {D,W} = gather_unrolled(g, o, base, ws, str, Val(D), Val(W))
+
+# LLVM 15 (Julia 1.10) compiles the W^3 terms in 3D for minutes from W = 10 on CUDA (W = 13: 135 s
+# against 8 s with LLVM 20). There the last dimension is a loop: W^2 terms per iteration, run time
+# 2–2.5× of the unrolled form in Float64 (W = 10, 13), unchanged in Float32 (W ≤ 8).
+@static if Base.libllvm_version < v"16"
+  @inline function gather(g, o, base, ws, str, ::Val{3}, ::Val{W}) where {W}
+    s = zero(eltype(g))
+    for i in Int32(1):Int32(W)
+      s += @inbounds(ws[3][i]) * gather_unrolled(g, o, base + (i - Int32(1)) * str[3], ws, str, Val(2), Val(W))
+    end
+    s
+  end
+end
+
+@generated function gather_unrolled(g, o, base, ws, str, ::Val{D}, ::Val{W}) where {D,W}
   term = D == 1 ? :(@inbounds(ws[1][i]) * @inbounds(g[o + Int(base + Int32(i))])) :
-    :(@inbounds(ws[D][i]) * gather(g, o, base + Int32(i - 1) * str[D], ws, str, Val(D - 1), Val(W)))
+    :(@inbounds(ws[D][i]) * gather_unrolled(g, o, base + Int32(i - 1) * str[D], ws, str, Val(D - 1), Val(W)))
   quote
     $(Expr(:meta, :inline))
     s = zero(eltype(g))
