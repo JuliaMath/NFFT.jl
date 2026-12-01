@@ -89,6 +89,12 @@ predicted_cost(S, ::Type{T}, W, M, J, D) where {T} =
 
 device_cost(S, T, W, M, J, D) = throw(ArgumentError("no cost model for storage = $S"))
 
+# Whether a device runs a kernel of width W on its fast path (the GPU extension: the adjoint by
+# subproblems). Kernels off that path are chosen only when no other reaches the tolerance: the cost
+# model is not fitted to the slower paths they take.
+preferred_width(S, ::Type{T}, W, D) where {T} = S <: Array ? true : device_preferred_width(S, T, W, D)::Bool
+device_preferred_width(S, T, W, D) = true
+
 function model_cost(::Type{S}, ::Type{T}, W, M, J, D) where {S,T}
   c = cost_model(S, T)[min(D, 3)]
   t = cost_terms(S, D, W, M, J, T)
@@ -192,6 +198,8 @@ function choose_kernels(reltol, N::NTuple{D,Int}, J, ::Type{T}; window=:auto, W=
   (W === nothing || σ === nothing) && check_reach(emin, reltol, "N = $N$limit", T, window, W, σ)
   tol = max(reltol, emin)
   ok = cands[err .<= tol]
+  fast = filter(e -> preferred_width(storage, T, e.W, D), ok)
+  isempty(fast) || (ok = fast)
   # the cost once per entry: it searches the next FFT-friendly grid size. A loop: a closure over
   # `storage` (an abstract `Type`) does not infer, and juliac --trim rejects it.
   cost = zeros(length(ok))

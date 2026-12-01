@@ -21,7 +21,7 @@ Run from the repository root with any Julia (the orchestrator uses the standard 
 Options: `--libs`, `--dims`, `--tols`, `--T Float32`, `--threads 1,8`, `--budget` (seconds of
 repeated calls per measurement, default 0.1), `--rounds` (`ab`; `run`: repeat all tasks, each round
 in a new random order of cases and of the tasks within a case, with the round and its load average
-in the CSV), `--save`.
+in the CSV), `--densities` (`sigma`: node densities J/N, default 0.01…100), `--save`.
 
 ## How it works
 
