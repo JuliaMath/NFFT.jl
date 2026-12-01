@@ -25,6 +25,9 @@ const NFFTGPUExt = Base.get_extension(NFFT, :NFFTGPUExt)
 NFFTGPUExt.use_tiles(::JLArrays.JLBackend) = false
 
 arrayTypes = [JLArray]
+# Without FULL_TESTS FFTL only: the AbstractFFTs path runs here on host FFTW plans, on the devices
+# (Buildkite) with both backends.
+(!isdefined(Main, :FULL_TESTS) || Main.FULL_TESTS) || (fftBackends = [FFTLBackend()])
 floatTypes = [Float32, Float64]
 
 include(joinpath(@__DIR__, "..", "gpu.jl"))

@@ -37,13 +37,10 @@ using FFTW
       # the copies of the resampling loops in the ablated core, all switches at their default
       q = plan_nfft(k, N; nthreads, fft=FFTWBackend())
       q.core = NFFT.ablated_core(q.core, k, NFFT.ABLATION_DEFAULT)
-      if nthreads == 1
-        @test q * f == r
-        @test adjoint(q) * v == a
-      else
-        @test q * f ≈ r rtol = 1e-13
-        @test adjoint(q) * v ≈ a rtol = 1e-13
-      end
+      # not bitwise: FFTW chooses its codelets by the alignment of the grids, which differ between
+      # the two plans (seen on Windows)
+      @test q * f ≈ r rtol = (nthreads == 1 ? 1e-15 : 1e-13)
+      @test adjoint(q) * v ≈ a rtol = (nthreads == 1 ? 1e-15 : 1e-13)
     end
   end
   @test_throws ArgumentError NFFT.ablate!(fft=:other)
