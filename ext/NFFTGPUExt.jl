@@ -1,5 +1,5 @@
-# NFFT, RNFFT, NFCT and NFST on GPUs: the stages as KernelAbstractions kernels, the FFTs through
-# AbstractFFTs (cuFFT, rocFFT, Metal's FFT). The plan is set up on the CPU (parameters, binning,
+# NFFT, RNFFT, NFCT and NFST on GPUs: the stages as KernelAbstractions kernels, the FFTs from FFTL
+# (its KernelAbstractions kernels) or through AbstractFFTs (cuFFT, rocFFT, Metal's FFT). The plan is set up on the CPU (parameters, binning,
 # window polynomial); the device holds, per node in binned order, the offset into the padded grid
 # and the fractional coordinate s ∈ [−1, 1] of every dimension, so that the kernels evaluate the
 # window in the working precision T (Metal has no Float64) while the grid position itself was
@@ -14,7 +14,7 @@
 module NFFTGPUExt
 
 using NFFT, NFFT.AbstractNFFTs
-using NFFT: halo, gridpos, weights, mirror
+using NFFT: halo, gridpos, weights, mirror, FFTL
 using AbstractFFTs: plan_fft!, plan_bfft!, plan_rfft, plan_brfft
 using LinearAlgebra: mul!
 using GPUArrays: AbstractGPUArray
@@ -753,7 +753,7 @@ end
 
 ## NFFT
 
-struct GPUCore{D,ND,V,G,PF,PB,B}
+struct GPUCore{D,ND,V,G,PF,PB,F,B}
   N::NTuple{D,Int}
   Ñ::NTuple{D,Int}
   L1::Int                    # batch size before and after the transformed dimensions
@@ -762,26 +762,38 @@ struct GPUCore{D,ND,V,G,PF,PB,B}
   nodes::ND
   invphi::NTuple{D,V}        # 1/φ̂ of the kept modes per dimension
   gp::G                      # padded grids (Ñ .+ W..., L) (halo as in geometry.jl)
-  gf::G                      # grids (Ñ..., L) for the FFT
+  gf::G                      # grids (Ñ..., L), input of the FFT
+  go::G                      # output of the FFT: gf itself for in-place FFTs
   pf::PF
   pb::PB
+  fft::F                     # the FFT backend (nothing: no FFT)
   backend::B
 end
 
-# fft = false: a core for the resampling stages only (the spreading of the NNFFT), without FFT
+# FFTs per backend. AbstractFFTs plans run in place; FFTL's GPU plans run out of place, into a
+# second grid of the same size.
+fft_output(::Union{Nothing,AbstractFFTsBackend}, x) = x
+fft_output(::FFTLBackend, x) = similar(x)
+fft_plan(::AbstractFFTsBackend, x, region, forward) = inplace_plan(forward ? plan_fft! : plan_bfft!, x, region)
+fft_plan(::FFTLBackend, x, region, forward) = forward ? FFTL.plan_fft(x, region) : FFTL.plan_bfft(x, region)
+apply_fft!(p, y, x) = y === x ? p * x : mul!(y, p, x)
+
+# fft = nothing: a core for the resampling stages only (the spreading of the NNFFT), without FFT
 # grids, FFT plans and correction factors.
 function NFFT.device_core(storage::Type{<:AbstractGPUArray}, k::Matrix, N::NTuple{D,Int}, Ñ::NTuple{D,Int}, W, φ,
-                          ::Type{T}, nthreads, L1, L3; fft=true) where {D,T}
-  invphi = fft ? NFFT.inv_kernel_ft(φ, W, N, Ñ, T, nthreads) : ntuple(_ -> T[], D)
+                          ::Type{T}, nthreads, L1, L3, fft) where {D,T}
+  invphi = fft !== nothing ? NFFT.inv_kernel_ft(φ, W, N, Ñ, T, nthreads) : ntuple(_ -> T[], D)
   nd = Nodes(storage, k, Ñ, Ñ .+ W, W, φ, T)
   backend = KA.get_backend(nd.offs)
-  gf = KA.zeros(backend, Complex{T}, (fft ? Ñ : map(zero, Ñ))..., L1 * L3)
+  gf = KA.zeros(backend, Complex{T}, (fft !== nothing ? Ñ : map(zero, Ñ))..., L1 * L3)
   gp = KA.zeros(backend, Complex{T}, (Ñ .+ W)..., L1 * L3)
-  GPUCore(N, Ñ, L1, L3, W, nd, map(storage, invphi), gp, gf, fft_plans(gf, N, Val(D), fft)..., backend)
+  GPUCore(N, Ñ, L1, L3, W, nd, map(storage, invphi), gp, gf, fft_output(fft, gf), fft_plans(fft, gf, N, Val(D))...,
+          fft, backend)
 end
 
-function fft_plans(gf, N, ::Val{D}, fft) where {D}
-  fft || return nothing, nothing
+fft_plans(::Nothing, gf, N, ::Val{D}) where {D} = nothing, nothing
+fft_plans(fft::FFTLBackend, gf, N, ::Val{D}) where {D} = fft_plan(fft, gf, 1:D, true), fft_plan(fft, gf, 1:D, false)
+function fft_plans(::AbstractFFTsBackend, gf, N, ::Val{D}) where {D}
   if D >= 3 && size(gf, D + 1) == 1 && N[D] >= 2
     try
       return pruned_plans(gf, N, Val(D))
@@ -792,11 +804,11 @@ function fft_plans(gf, N, ::Val{D}, fft) where {D}
   plan_fft!(gf, 1:D), plan_bfft!(gf, 1:D)
 end
 
-# FFTs of one grid with the modes N, pruned as on the CPU: along dimensions 1…D−1 only the two slabs
-# of dimension D that hold modes are transformed, before the FFT along D (direct) or after it
-# (adjoint); the other slabs are zero there, and the adjoint's correction does not read them. For
-# backends whose FFTs do not accept the slabs `fft_plans` falls back to the full FFT. 3D only: on an
-# RTX A6000 cuFFT's 2D FFT of the whole grid is faster in Float32 than the pruned passes (2048²:
+# AbstractFFTs FFTs of one grid with the modes N, pruned as on the CPU: along dimensions 1…D−1 only
+# the two slabs of dimension D that hold modes are transformed, before the FFT along D (direct) or
+# after it (adjoint); the other slabs are zero there, and the adjoint's correction does not read
+# them. For FFTs that do not accept the slabs (views) `fft_plans` falls back to the full FFT; FFTL's
+# GPU plans take whole arrays only. 3D only: on an RTX A6000 cuFFT's 2D FFT of the whole grid is faster in Float32 than the pruned passes (2048²:
 # 0.85 against 1.35 ms), in 3D the pruned FFT takes 0.6–0.7 of the time.
 struct PrunedFFT{P,Q,S,G,A}
   slab::P                    # plans of the two slabs along 1…D−1
@@ -826,7 +838,8 @@ end
 # A copy has its own grids and FFT plans and shares the rest.
 function Base.copy(c::GPUCore{D}) where {D}
   gp = similar(c.gp); gf = similar(c.gf)
-  GPUCore(c.N, c.Ñ, c.L1, c.L3, c.W, c.nodes, c.invphi, gp, gf, fft_plans(gf, c.N, Val(D), c.pf !== nothing)..., c.backend)
+  GPUCore(c.N, c.Ñ, c.L1, c.L3, c.W, c.nodes, c.invphi, gp, gf, fft_output(c.fft, gf), fft_plans(c.fft, gf, c.N, Val(D))...,
+          c.fft, c.backend)
 end
 
 # Resampling correction between the modes f, (L1, N..., L3), and the grids gf, (Ñ..., L): one
@@ -865,16 +878,16 @@ resampling_adjoint!(c::GPUCore{D}, g, vals) where {D} =
 function NFFT.trafo_core!(out, c::GPUCore, f)
   check_device(c.backend, out, f)
   correction!(c, c.gf, modes(c, f))
-  c.pf * c.gf
-  resampling!(c, node_values(c, out), c.gf)
+  apply_fft!(c.pf, c.go, c.gf)
+  resampling!(c, node_values(c, out), c.go)
   out
 end
 
 function NFFT.adjoint_core!(f, c::GPUCore, vals)
   check_device(c.backend, f, vals)
   resampling_adjoint!(c, c.gf, node_values(c, vals))
-  c.pb * c.gf
-  correction_adjoint!(c, modes(c, f), c.gf)
+  apply_fft!(c.pb, c.go, c.gf)
+  correction_adjoint!(c, modes(c, f), c.go)
   f
 end
 
@@ -891,7 +904,7 @@ NFFT.resampling_adjoint_stage!(c::GPUCore, g, fHat) =
 
 ## RNFFT (see rnfft.jl): half spectra, backward FFTs along 2…D, c2r FFT along 1 into real grids
 
-struct RGPUCore{D,ND,V,G,H,P1,P2,P3,P4,B}
+struct RGPUCore{D,ND,V,G,H,P1,P2,P3,P4,F,B}
   N::NTuple{D,Int}           # logical size; the input has Nh = N₁÷2 + 1 modes along dimension 1
   Nh::Int
   Ñ::NTuple{D,Int}
@@ -903,33 +916,42 @@ struct RGPUCore{D,ND,V,G,H,P1,P2,P3,P4,B}
   gp::G                      # padded real grids (Ñ .+ W..., L)
   gf::G                      # real grids (Ñ..., L)
   H::H                       # half spectra (Ñ₁÷2+1, Ñ₂, …, L)
+  Ho::H                      # output of the FFTs along 2…D: H itself for in-place FFTs and in 1D
   pb::P1                     # backward FFTs along 2…D (nothing in 1D)
   pf::P2                     # forward FFTs along 2…D
   c2r::P3
   r2c::P4
+  fft::F
   backend::B
 end
 
+rfft_plan(::AbstractFFTsBackend, x, region) = plan_rfft(x, region)
+rfft_plan(::FFTLBackend, x, region) = FFTL.plan_rfft(x, region)
+brfft_plan(::AbstractFFTsBackend, X, n, region) = plan_brfft(X, n, region)
+brfft_plan(::FFTLBackend, X, n, region) = FFTL.plan_brfft(X, n, region)
+
 function NFFT.device_rnfft_core(storage::Type{<:AbstractGPUArray}, k::Matrix, N::NTuple{D,Int}, Ñ::NTuple{D,Int},
-                                W, φ, ::Type{T}, nthreads, L1, L3) where {D,T}
+                                W, φ, ::Type{T}, nthreads, L1, L3, fft) where {D,T}
   Nh = N[1] ÷ 2 + 1
   invphi = NFFT.rnfft_invphi(φ, W, N, Ñ, T, nthreads)
   nd = Nodes(storage, k, Ñ, Ñ .+ W, W, φ, T)
   gf = storage(zeros(T, Ñ..., L1 * L3))
   backend = KA.get_backend(gf)
   gp = KA.zeros(backend, T, (Ñ .+ W)..., L1 * L3)
-  rnfft_core(N, Nh, Ñ, L1, L3, W, nd, map(storage, invphi), gp, gf, backend)
+  rnfft_core(N, Nh, Ñ, L1, L3, W, nd, map(storage, invphi), gp, gf, fft, backend)
 end
 
-function rnfft_core(N::NTuple{D}, Nh, Ñ, L1, L3, W, nd, invphi, gp, gf, backend) where {D}
+function rnfft_core(N::NTuple{D}, Nh, Ñ, L1, L3, W, nd, invphi, gp, gf, fft, backend) where {D}
   H = KA.zeros(backend, complex(eltype(gf)), Ñ[1] ÷ 2 + 1, Base.tail(Ñ)..., L1 * L3)
-  pb = D == 1 ? nothing : inplace_plan(plan_bfft!, H, 2:D)
-  pf = D == 1 ? nothing : inplace_plan(plan_fft!, H, 2:D)
-  RGPUCore(N, Nh, Ñ, L1, L3, W, nd, invphi, gp, gf, H, pb, pf, plan_brfft(H, Ñ[1], 1), plan_rfft(gf, 1), backend)
+  Ho = D == 1 ? H : fft_output(fft, H)
+  pb = D == 1 ? nothing : fft_plan(fft, H, 2:D, false)
+  pf = D == 1 ? nothing : fft_plan(fft, H, 2:D, true)
+  RGPUCore(N, Nh, Ñ, L1, L3, W, nd, invphi, gp, gf, H, Ho, pb, pf, brfft_plan(fft, H, Ñ[1], 1), rfft_plan(fft, gf, 1),
+           fft, backend)
 end
 
 Base.copy(c::RGPUCore) =
-  rnfft_core(c.N, c.Nh, c.Ñ, c.L1, c.L3, c.W, c.nodes, c.invphi, similar(c.gp), similar(c.gf), c.backend)
+  rnfft_core(c.N, c.Nh, c.Ñ, c.L1, c.L3, c.W, c.nodes, c.invphi, similar(c.gp), similar(c.gf), c.fft, c.backend)
 
 # the input of the plan is (L1, Nh, N₂…, L3)
 modes(c::RGPUCore, h) = reshape(h, c.L1, c.Nh, Base.tail(c.N)..., c.L3)
@@ -957,8 +979,8 @@ function NFFT.trafo_core!(out, c::RGPUCore{D}, h) where {D}
   fill!(c.H, 0)
   launch(c.backend, rnfft_correction_kernel!, c.H, modes(c, h), c.invphi, c.N, c.L1, Val(D), false;
          ndrange=(c.Nh, Base.tail(c.N)..., nbatch(c)))
-  D > 1 && c.pb * c.H
-  mul!(c.gf, c.c2r, c.H)
+  D > 1 && apply_fft!(c.pb, c.Ho, c.H)
+  mul!(c.gf, c.c2r, c.Ho)
   resample_periodic!(c.backend, c.nodes, node_values(c, out), c.gf, c.gp, c.W, c.L1, Val(D))
   out
 end
@@ -967,8 +989,8 @@ function NFFT.adjoint_core!(h, c::RGPUCore{D}, vals) where {D}
   check_device(c.backend, h, vals)
   resample_adjoint_periodic!(c.backend, c.nodes, c.gf, c.gp, node_values(c, vals), c.L1, Val(D))
   mul!(c.H, c.r2c, c.gf)
-  D > 1 && c.pf * c.H
-  launch(c.backend, rnfft_correction_kernel!, c.H, modes(c, h), c.invphi, c.N, c.L1, Val(D), true;
+  D > 1 && apply_fft!(c.pf, c.Ho, c.H)
+  launch(c.backend, rnfft_correction_kernel!, c.Ho, modes(c, h), c.invphi, c.N, c.L1, Val(D), true;
          ndrange=(c.Nh, Base.tail(c.N)..., nbatch(c)))
   h
 end
@@ -977,7 +999,7 @@ end
 
 ## NFCT, NFST (see real.jl): stored points F of the even/odd extension, DCT-I/DST-I per dimension
 
-struct RealGPUCore{S,D,ND,V,G,E,P,B}
+struct RealGPUCore{S,D,ND,V,G,E,P,F,B}
   N::NTuple{D,Int}
   Ñ::NTuple{D,Int}           # stored points l = 0…Ñ; virtual periodic grid 2Ñ
   L1::Int
@@ -989,32 +1011,35 @@ struct RealGPUCore{S,D,ND,V,G,E,P,B}
   gp::G                      # padded real grids ((Ñ + 1) .+ W..., L)
   F::G                       # stored points (Ñ + 1 resp. Ñ − 1 per dimension, L)
   E::E                       # per dimension d: F with dimension d extended to 2Ñ[d], complex
+  Eo::E                      # outputs of the FFTs of E[d]: E[d] itself for in-place FFTs
   pE::P                      # FFTs of E[d] along d
+  fft::F
   backend::B
 end
 
 nstored(S, Ñ) = S === :cos ? Ñ .+ 1 : Ñ .- 1
 
 function NFFT.device_real_core(::Val{S}, storage::Type{<:AbstractGPUArray}, k::Matrix, N::NTuple{D,Int},
-                               Ñv::NTuple{D,Int}, W, φ, ::Type{T}, nthreads, L1, L3) where {S,D,T}
+                               Ñv::NTuple{D,Int}, W, φ, ::Type{T}, nthreads, L1, L3, fft) where {S,D,T}
   Ñ = Ñv .÷ 2
   cfwd, cadj = NFFT.real_factors(Val(S), φ, W, N, Ñv, T, nthreads)
   nd = Nodes(storage, k, Ñv, (Ñ .+ 1) .+ W, W, φ, T)
   F = storage(zeros(T, nstored(S, Ñ)..., L1 * L3))
   backend = KA.get_backend(F)
   gp = KA.zeros(backend, T, ((Ñ .+ 1) .+ W)..., L1 * L3)
-  real_core(Val(S), N, Ñ, L1, L3, W, nd, map(storage, cfwd), map(storage, cadj), gp, F, backend)
+  real_core(Val(S), N, Ñ, L1, L3, W, nd, map(storage, cfwd), map(storage, cadj), gp, F, fft, backend)
 end
 
-function real_core(::Val{S}, N::NTuple{D}, Ñ, L1, L3, W, nd, cfwd, cadj, gp, F, backend) where {S,D}
+function real_core(::Val{S}, N::NTuple{D}, Ñ, L1, L3, W, nd, cfwd, cadj, gp, F, fft, backend) where {S,D}
   E = ntuple(d -> KA.zeros(backend, complex(eltype(F)), Base.setindex(size(F), 2Ñ[d], d)...), D)
-  pE = ntuple(d -> inplace_plan(plan_fft!, E[d], d:d), D)
-  RealGPUCore{S,D,typeof(nd),eltype(cfwd),typeof(gp),typeof(E),typeof(pE),typeof(backend)}(
-    N, Ñ, L1, L3, W, nd, cfwd, cadj, gp, F, E, pE, backend)
+  Eo = map(x -> fft_output(fft, x), E)
+  pE = ntuple(d -> fft_plan(fft, E[d], d:d, true), D)
+  RealGPUCore{S,D,typeof(nd),eltype(cfwd),typeof(gp),typeof(E),typeof(pE),typeof(fft),typeof(backend)}(
+    N, Ñ, L1, L3, W, nd, cfwd, cadj, gp, F, E, Eo, pE, fft, backend)
 end
 
 Base.copy(c::RealGPUCore{S}) where {S} =
-  real_core(Val(S), c.N, c.Ñ, c.L1, c.L3, c.W, c.nodes, c.cfwd, c.cadj, similar(c.gp), similar(c.F), c.backend)
+  real_core(Val(S), c.N, c.Ñ, c.L1, c.L3, c.W, c.nodes, c.cfwd, c.cadj, similar(c.gp), similar(c.F), c.fft, c.backend)
 
 modes(c::RealGPUCore, f) = reshape(f, c.L1, c.N..., c.L3)
 
@@ -1064,8 +1089,8 @@ end
 
 function r2r!(c::RealGPUCore{S}, d) where {S}
   launch(c.backend, extend_kernel!, c.E[d], c.F, c.Ñ[d], d, Val(S); ndrange=size(c.E[d]))
-  c.pE[d] * c.E[d]
-  launch(c.backend, take_kernel!, c.F, c.E[d], d, Val(S); ndrange=size(c.F))
+  apply_fft!(c.pE[d], c.Eo[d], c.E[d])
+  launch(c.backend, take_kernel!, c.F, c.Eo[d], d, Val(S); ndrange=size(c.F))
 end
 
 # Padded grids from the stored points: every padded point is a stored point of the even (odd)

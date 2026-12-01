@@ -2,8 +2,9 @@
 
 This guide shows how to run the transforms of NFFT.jl on a GPU. All transforms (NFFT, RNFFT, NFCT,
 NFST, NNFFT) run there, including batch dimensions. The kernels are written with
-[KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl) and the FFTs go through
-AbstractFFTs, so the same code serves CUDA.jl, AMDGPU.jl and Metal.jl arrays. The GPU code is a
+[KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl), so the same code serves
+CUDA.jl, AMDGPU.jl and Metal.jl arrays. The FFTs are those of the GPU package through AbstractFFTs
+or FFTL's KernelAbstractions kernels (see below). The GPU code is a
 package extension that is loaded together with the GPU package.
 
 ## Create a plan on the GPU
@@ -35,7 +36,21 @@ plan_nfft(k, (256, 256, 16); dims=1:2, storage=CuArray)   # 16 coils in one call
 `sdc` from NFFTTools.jl and the stage interface work with GPU plans as well. Data on the CPU passed
 to a GPU plan raise an error instead of being copied.
 
-The options `fft` and `tilesize` belong to the CPU code; GPU plans reject them. Timings are on the
+## FFT on the GPU
+
+The option `fft` chooses the FFT of the oversampled grid: `AbstractFFTsBackend()` (the default)
+takes the FFT of the GPU package (cuFFT, rocFFT, Metal's FFT), `FFTLBackend()` FFTL's GPU kernels,
+the same pure-Julia FFT as on the CPU.
+
+```julia
+p = plan_nfft(k, (256, 256); storage=CuArray, fft=FFTLBackend())
+```
+
+FFTL's GPU plans write into a second grid of the same size, so a plan with `FFTLBackend()` holds
+one more grid on the device. In 3D the FFT of the GPU package transforms only the slabs that hold
+modes, FFTL's the whole grid.
+
+The options `tilesize` and `gridsize` belong to the CPU code; GPU plans reject them. Timings are on the
 [Performance](@ref "On GPUs") page, the kernels are explained in [How NFFT.jl Works](@ref "GPUs").
 
 ## Parameter choice on a GPU

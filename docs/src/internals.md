@@ -199,7 +199,8 @@ precision; the grid positions themselves were computed in double precision. Each
 - **Index arithmetic** inside the kernels is 32-bit, and decompositions by sizes known only at run
   time are unsigned; atomics are relaxed. On Apple GPUs 64-bit and signed divisions, and atomics
   with sequential consistency, each cost a factor of 2 to 10 in the kernels concerned.
-- **FFT**: through AbstractFFTs, so the GPU package provides it (cuFFT, rocFFT, Metal).
+- **FFT**: through AbstractFFTs, so the GPU package provides it (cuFFT, rocFFT, Metal), or FFTL's
+  KernelAbstractions kernels (`fft = FFTLBackend()`), out of place into a second grid.
 
 ## Measuring the techniques
 
