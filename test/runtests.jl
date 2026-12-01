@@ -12,6 +12,10 @@ using FFTA
 # separately (test/gpu/run.jl, on Buildkite).
 include("contract.jl")
 
+# NFFT_TEST_FULL=false (CI jobs other than ubuntu / Julia 1) leaves out what mostly compiles: Float128
+# and most of Double64, the GPU code with AbstractFFTs on JLArrays, Enzyme.
+const FULL_TESTS = get(ENV, "NFFT_TEST_FULL", "true") != "false"
+
 nfft_plan(k, N; kwargs...) = plan_nfft(NFFT.backend(), k, N; kwargs...)
 
 @testset "NFFT" begin
@@ -34,7 +38,7 @@ nfft_plan(k, N; kwargs...) = plan_nfft(NFFT.backend(), k, N; kwargs...)
   include("precision.jl")
   include("issues.jl")
   include("chainrules.jl")
-  include("enzyme.jl")
+  FULL_TESTS && include("enzyme.jl")
   include("samplingDensity.jl")
   include("testToeplitz.jl")
 end
