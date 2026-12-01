@@ -198,8 +198,12 @@ function choose_kernels(reltol, N::NTuple{D,Int}, J, ::Type{T}; window=:auto, W=
   (W === nothing || σ === nothing) && check_reach(emin, reltol, "N = $N$limit", T, window, W, σ)
   tol = max(reltol, emin)
   ok = cands[err .<= tol]
-  fast = filter(e -> preferred_width(storage, T, e.W, D), ok)
-  isempty(fast) || (ok = fast)
+  # a loop, not filter with a closure over `storage` (see below)
+  fast = falses(length(ok))
+  for (i, e) in enumerate(ok)
+    fast[i] = preferred_width(storage, T, e.W, D)
+  end
+  any(fast) && (ok = ok[fast])
   # the cost once per entry: it searches the next FFT-friendly grid size. A loop: a closure over
   # `storage` (an abstract `Type`) does not infer, and juliac --trim rejects it.
   cost = zeros(length(ok))
