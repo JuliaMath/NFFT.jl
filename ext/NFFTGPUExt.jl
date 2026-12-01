@@ -842,16 +842,17 @@ end
 # the lines written before it:
 # - trafo, dimension 3 on (K₁, K₂), 2 on (K₁, :), 1 on all lines: x is zero outside the modes (the
 #   correction zeroes it, the pass along 2 writes only K₁); y[K₁, ∉K₂, :] is zeroed first (the last
-#   pass and the adjoint write all of y).
+#   pass and the adjoint write all of y), by `zero_box_kernel!`: fill! on the views of the box is a
+#   generic strided kernel, on an M1 Max 7× slower (128³ modes: 0.52 against 0.07 ms).
 # - adjoint, dimension 1 on all lines, 2 on (K₁, :), 3 on (K₁, K₂): each pass reads only what the
 #   one before wrote. The correction reads y at the modes.
 # The result is in y (three passes).
 struct LinePasses{P,Z}
   plans::P
-  zero::Z                    # views of y zeroed before the passes
+  zero::Z                    # the box of y zeroed before the passes (`ZeroBox`), or nothing
 end
 function apply_fft!(p::LinePasses, y, x)
-  foreach(z -> fill!(z, 0), p.zero)
+  p.zero === nothing || zero_box!(y, p.zero)
   a, b = x, y
   for q in p.plans
     mul!(b, q, a)
@@ -870,9 +871,38 @@ function line_passes(gf, go, N)
            FFTL.plan_fft(gf, 2; buffers=false, lines=(K1, Colon(), Colon())),
            FFTL.plan_fft(gf, 1; buffers=false))
   mid2 = N[2]-N[2]÷2+1:Ñ[2]-N[2]÷2
-  zero = isempty(mid2) ? () : Tuple(view(go, r, mid2, :, :) for r in K1 if !isempty(r))
+  zero = isempty(mid2) ? nothing : ZeroBox(K1, mid2, size(go))
   (; plans, zero)
 end
+
+# y[i₁, i₂, :] = 0 for i₁ in the one or two ranges r1 and i₂ in the range r2, y of size (S₁, S₂, …)
+struct ZeroBox
+  a1::UInt32                 # 0-based start and length of the first range of r1
+  n1a::UInt32
+  b1::UInt32                 # 0-based start of the second range
+  n1::UInt32                 # total length of r1
+  a2::UInt32
+  n2::UInt32
+  S1::UInt32
+  S12::UInt32                # S₁·S₂
+  n::Int                     # elements to zero
+end
+function ZeroBox(r1, r2, sz)
+  r1 = filter(!isempty, collect(r1))
+  n1 = sum(length, r1)
+  n = n1 * length(r2) * prod(sz[3:end])
+  n < typemax(UInt32) || throw(ArgumentError("grid too large for the 32-bit index of zero_box_kernel!"))
+  b1 = length(r1) > 1 ? first(r1[2]) - 1 : 0
+  ZeroBox(first(r1[1]) - 1, length(r1[1]), b1, n1, first(r2) - 1, length(r2), sz[1], sz[1] * sz[2], n)
+end
+@kernel function zero_box_kernel!(y, z::ZeroBox)
+  i = UInt32(@index(Global, Linear) - 1)
+  j1 = i % z.n1; t = i ÷ z.n1
+  j2 = t % z.n2; r = t ÷ z.n2
+  i1 = j1 < z.n1a ? z.a1 + j1 : z.b1 + (j1 - z.n1a)
+  @inbounds y[Int(i1 + z.S1 * (z.a2 + j2)) + Int(z.S12) * Int(r) + 1] = zero(eltype(y))
+end
+zero_box!(y, z::ZeroBox) = launch(KA.get_backend(y), zero_box_kernel!, vec(y), z; ndrange=z.n)
 
 function line_passes_adjoint(gf, N)
   Ñ = size(gf)[1:3]
@@ -880,7 +910,7 @@ function line_passes_adjoint(gf, N)
   plans = (FFTL.plan_bfft(gf, 1; buffers=false),
            FFTL.plan_bfft(gf, 2; buffers=false, lines=(K1, Colon(), Colon())),
            FFTL.plan_bfft(gf, 3; buffers=false, lines=(K1, K2, Colon())))
-  (; plans, zero=())
+  (; plans, zero=nothing)
 end
 
 function vendor_plans(gf, N, ::Val{D}) where {D}
