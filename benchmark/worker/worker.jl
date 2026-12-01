@@ -48,6 +48,11 @@ include(CFG["adapter"])
 @isdefined(tohost) || (tohost(x) = x)
 @isdefined(sync) || (sync() = nothing)
 
+# BENCH_CALLS_PER_SYNC=n (default 1): every sample times n calls and one synchronisation, divided
+# by n: the throughput of a GPU instead of the latency of one call, which on an M1 Max has a floor of
+# ≈ 0.4 ms per synchronisation.
+const CALLS_PER_SYNC = parse(Int, get(ENV, "BENCH_CALLS_PER_SYNC", "1"))
+
 # Minimum and median wall time: one warm-up call, then repeated calls until `budget` seconds have
 # passed (at least 3, at most 1000).
 function timeit(f, budget)
@@ -55,7 +60,7 @@ function timeit(f, budget)
   ts = Float64[]
   t0 = time()
   while length(ts) < 3 || (time() - t0 < budget && length(ts) < 1000)
-    push!(ts, @elapsed (f(); sync()))
+    push!(ts, @elapsed((for _ in 1:CALLS_PER_SYNC; f(); end; sync())) / CALLS_PER_SYNC)
   end
   minimum(ts), median(ts)
 end
