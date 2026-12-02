@@ -47,8 +47,9 @@ p = plan_nfft(k, (256, 256); storage=CuArray, fft=FFTLBackend())
 ```
 
 FFTL's GPU plans write into a second grid of the same size and share one scratch array, the padded
-grid of the resampling. A plan with `FFTLBackend()` therefore holds one more grid on the device than
-one with the FFT of the GPU package. In 3D both transform only the lines that hold modes.
+grid of the resampling. A plan with `FFTLBackend()` holds one grid more of NFFT.jl's own; the FFT
+plans of the GPU package keep work buffers of their own instead (on an M1 Max a plan with FFTL takes
+0.9–1.45 times the device memory). In 3D both transform only the lines that hold modes.
 
 The options `tilesize` and `gridsize` belong to the CPU code; GPU plans reject them. Timings are on the
 [Performance](@ref "On GPUs") page, the kernels are explained in [How NFFT.jl Works](@ref "GPUs").
