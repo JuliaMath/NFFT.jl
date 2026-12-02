@@ -16,7 +16,7 @@ module NFFTGPUExt
 using NFFT, NFFT.AbstractNFFTs
 using NFFT: halo, gridpos, weights, mirror, FFTL
 using AbstractFFTs: plan_fft!, plan_bfft!, plan_rfft, plan_brfft
-using LinearAlgebra: mul!
+using LinearAlgebra: LinearAlgebra, mul!
 using GPUArrays: AbstractGPUArray
 using KernelAbstractions
 const KA = KernelAbstractions
@@ -776,12 +776,36 @@ struct GPUCore{D,ND,V,G,PF,PB,F,B}
 end
 
 # FFTs per backend. AbstractFFTs plans run in place; FFTL's GPU plans run out of place, into a
-# second grid of the same size.
+# second array of the same size (zeroed: the pruned passes rely on zeros it holds), without own
+# buffers: the plans of a core share one scratch array. `apply_fft!` returns the array that holds
+# the result.
 fft_output(::Union{Nothing,AbstractFFTsBackend}, x) = x
-fft_output(::FFTLBackend, x) = similar(x)
+fft_output(::FFTLBackend, x) = fill!(similar(x), 0)
 fft_plan(::AbstractFFTsBackend, x, region, forward) = inplace_plan(forward ? plan_fft! : plan_bfft!, x, region)
-fft_plan(::FFTLBackend, x, region, forward) = forward ? FFTL.plan_fft(x, region) : FFTL.plan_bfft(x, region)
-apply_fft!(p, y, x) = y === x ? p * x : mul!(y, p, x)
+fft_plan(::FFTLBackend, x, region, forward; kw...) =
+  forward ? FFTL.plan_fft(x, region; buffers=false, kw...) : FFTL.plan_bfft(x, region; buffers=false, kw...)
+apply_fft!(p, y, x) = y === x ? (p * x; x) : (mul!(y, p, x); y)
+
+# An FFTL plan with the scratch array it shares with the other plans of its core.
+struct ScratchPlan{P,S}
+  p::P
+  scratch::S
+end
+LinearAlgebra.mul!(y, q::ScratchPlan, x) = mul!(y, q.p, x, q.scratch)
+
+# Scratch for FFTL plans without own buffers: `spare` (a complex array the core does not use while
+# it runs the FFTs) if it is large enough, else a new array.
+function scratch_for(plans, spare, backend, ::Type{C}) where {C}
+  n = maximum(FFTL.scratch_size, plans; init=0)
+  spare !== nothing && length(spare) >= n ? spare : KA.allocate(backend, C, max(n, 1))
+end
+
+# FFTL plans (`nothing` for a missing one) wrapped with one new scratch array; other backends unchanged
+shared_scratch(fft, plans, backend, C) = plans
+function shared_scratch(::FFTLBackend, plans, backend, C)
+  s = scratch_for(filter(!isnothing, collect(plans)), nothing, backend, C)
+  map(q -> q === nothing ? nothing : ScratchPlan(q, s), plans)
+end
 
 # fft = nothing: a core for the resampling stages only (the spreading of the NNFFT), without FFT
 # grids, FFT plans and correction factors.
@@ -792,13 +816,104 @@ function NFFT.device_core(storage::Type{<:AbstractGPUArray}, k::Matrix, N::NTupl
   backend = KA.get_backend(nd.offs)
   gf = KA.zeros(backend, Complex{T}, (fft !== nothing ? Ñ : map(zero, Ñ))..., L1 * L3)
   gp = KA.zeros(backend, Complex{T}, (Ñ .+ W)..., L1 * L3)
-  GPUCore(N, Ñ, L1, L3, W, nd, map(storage, invphi), gp, gf, fft_output(fft, gf), fft_plans(fft, gf, N, Val(D))...,
-          fft, backend)
+  go = fft_output(fft, gf)
+  GPUCore(N, Ñ, L1, L3, W, nd, map(storage, invphi), gp, gf, go, fft_plans(fft, gf, go, gp, N, Val(D))..., fft, backend)
 end
 
-fft_plans(::Nothing, gf, N, ::Val{D}) where {D} = nothing, nothing
-fft_plans(fft::FFTLBackend, gf, N, ::Val{D}) where {D} = fft_plan(fft, gf, 1:D, true), fft_plan(fft, gf, 1:D, false)
-function fft_plans(::AbstractFFTsBackend, gf, N, ::Val{D}) where {D}
+fft_plans(::Nothing, gf, go, gp, N, ::Val{D}) where {D} = nothing, nothing
+fft_plans(::AbstractFFTsBackend, gf, go, gp, N, ::Val{D}) where {D} = vendor_plans(gf, N, Val(D))
+# FFTL: the padded grid gp is the scratch (the FFT runs between the resampling stages). In 3D the
+# passes run over boxes of lines (`LinePasses`).
+function fft_plans(fft::FFTLBackend, gf, go, gp, N, ::Val{D}) where {D}
+  if D == 3
+    pf, pb = line_passes(gf, go, N), line_passes_adjoint(gf, N)
+    s = scratch_for([pf.plans..., pb.plans...], gp, KA.get_backend(gf), eltype(gf))
+    return LinePasses(map(q -> ScratchPlan(q, s), pf.plans), pf.zero), LinePasses(map(q -> ScratchPlan(q, s), pb.plans), pb.zero)
+  end
+  pf, pb = fft_plan(fft, gf, 1:D, true), fft_plan(fft, gf, 1:D, false)
+  s = scratch_for((pf, pb), gp, KA.get_backend(gf), eltype(gf))
+  ScratchPlan(pf, s), ScratchPlan(pb, s)
+end
+
+# FFTL passes over boxes of lines in 3D, out of place between the grid x = gf and the output
+# y = go: one pass per dimension, from x to y, y to x, x to y. Lines whose input is zero (trafo) or
+# whose output is not needed (adjoint) are left out; K_d are the one or two index ranges of the
+# modes along d. FFTL writes only the selected lines, so every pass reads data that is zero outside
+# the lines written before it:
+# - trafo, dimension 3 on (K₁, K₂), 2 on (K₁, :), 1 on all lines: x is zero outside the modes (the
+#   correction zeroes it, the pass along 2 writes only K₁); y[K₁, ∉K₂, :] is zeroed first (the last
+#   pass and the adjoint write all of y), by `zero_box_kernel!`: fill! on the views of the box is a
+#   generic strided kernel, on an M1 Max 7× slower (128³ modes: 0.52 against 0.07 ms).
+# - adjoint, dimension 1 on all lines, 2 on (K₁, :), 3 on (K₁, K₂): each pass reads only what the
+#   one before wrote. The correction reads y at the modes.
+# The result is in y (three passes).
+struct LinePasses{P,Z}
+  plans::P
+  zero::Z                    # the box of y zeroed before the passes (`ZeroBox`), or nothing
+end
+function apply_fft!(p::LinePasses, y, x)
+  p.zero === nothing || zero_box!(y, p.zero)
+  a, b = x, y
+  for q in p.plans
+    mul!(b, q, a)
+    a, b = b, a
+  end
+  a
+end
+
+# the one or two index ranges of the modes N along a grid dimension of size Ñ (1-based)
+kept(n, ñ) = (1:n-n÷2, ñ-n÷2+1:ñ)
+
+function line_passes(gf, go, N)
+  Ñ = size(gf)[1:3]
+  K1, K2 = kept(N[1], Ñ[1]), kept(N[2], Ñ[2])
+  plans = (FFTL.plan_fft(gf, 3; buffers=false, lines=(K1, K2, Colon())),
+           FFTL.plan_fft(gf, 2; buffers=false, lines=(K1, Colon(), Colon())),
+           FFTL.plan_fft(gf, 1; buffers=false))
+  mid2 = N[2]-N[2]÷2+1:Ñ[2]-N[2]÷2
+  zero = isempty(mid2) ? nothing : ZeroBox(K1, mid2, size(go))
+  (; plans, zero)
+end
+
+# y[i₁, i₂, :] = 0 for i₁ in the one or two ranges r1 and i₂ in the range r2, y of size (S₁, S₂, …)
+struct ZeroBox
+  a1::UInt32                 # 0-based start and length of the first range of r1
+  n1a::UInt32
+  b1::UInt32                 # 0-based start of the second range
+  n1::UInt32                 # total length of r1
+  a2::UInt32
+  n2::UInt32
+  S1::UInt32
+  S12::UInt32                # S₁·S₂
+  n::Int                     # elements to zero
+end
+function ZeroBox(r1, r2, sz)
+  r1 = filter(!isempty, collect(r1))
+  n1 = sum(length, r1)
+  n = n1 * length(r2) * prod(sz[3:end])
+  n < typemax(UInt32) || throw(ArgumentError("grid too large for the 32-bit index of zero_box_kernel!"))
+  b1 = length(r1) > 1 ? first(r1[2]) - 1 : 0
+  ZeroBox(first(r1[1]) - 1, length(r1[1]), b1, n1, first(r2) - 1, length(r2), sz[1], sz[1] * sz[2], n)
+end
+@kernel function zero_box_kernel!(y, z::ZeroBox)
+  i = UInt32(@index(Global, Linear) - 1)
+  j1 = i % z.n1; t = i ÷ z.n1
+  j2 = t % z.n2; r = t ÷ z.n2
+  i1 = j1 < z.n1a ? z.a1 + j1 : z.b1 + (j1 - z.n1a)
+  @inbounds y[Int(i1 + z.S1 * (z.a2 + j2)) + Int(z.S12) * Int(r) + 1] = zero(eltype(y))
+end
+zero_box!(y, z::ZeroBox) = launch(KA.get_backend(y), zero_box_kernel!, vec(y), z; ndrange=z.n)
+
+function line_passes_adjoint(gf, N)
+  Ñ = size(gf)[1:3]
+  K1, K2 = kept(N[1], Ñ[1]), kept(N[2], Ñ[2])
+  plans = (FFTL.plan_bfft(gf, 1; buffers=false),
+           FFTL.plan_bfft(gf, 2; buffers=false, lines=(K1, Colon(), Colon())),
+           FFTL.plan_bfft(gf, 3; buffers=false, lines=(K1, K2, Colon())))
+  (; plans, zero=nothing)
+end
+
+function vendor_plans(gf, N, ::Val{D}) where {D}
   if D >= 3 && size(gf, D + 1) == 1 && N[D] >= 2
     try
       return pruned_plans(gf, N, Val(D))
@@ -842,8 +957,8 @@ end
 
 # A copy has its own grids and FFT plans and shares the rest.
 function Base.copy(c::GPUCore{D}) where {D}
-  gp = similar(c.gp); gf = similar(c.gf)
-  GPUCore(c.N, c.Ñ, c.L1, c.L3, c.W, c.nodes, c.invphi, gp, gf, fft_output(c.fft, gf), fft_plans(c.fft, gf, c.N, Val(D))...,
+  gp = similar(c.gp); gf = similar(c.gf); go = fft_output(c.fft, gf)
+  GPUCore(c.N, c.Ñ, c.L1, c.L3, c.W, c.nodes, c.invphi, gp, gf, go, fft_plans(c.fft, gf, go, gp, c.N, Val(D))...,
           c.fft, c.backend)
 end
 
@@ -883,16 +998,16 @@ resampling_adjoint!(c::GPUCore{D}, g, vals) where {D} =
 function NFFT.trafo_core!(out, c::GPUCore, f)
   check_device(c.backend, out, f)
   correction!(c, c.gf, modes(c, f))
-  apply_fft!(c.pf, c.go, c.gf)
-  resampling!(c, node_values(c, out), c.go)
+  g = apply_fft!(c.pf, c.go, c.gf)
+  resampling!(c, node_values(c, out), g)
   out
 end
 
 function NFFT.adjoint_core!(f, c::GPUCore, vals)
   check_device(c.backend, f, vals)
   resampling_adjoint!(c, c.gf, node_values(c, vals))
-  apply_fft!(c.pb, c.go, c.gf)
-  correction_adjoint!(c, modes(c, f), c.go)
+  g = apply_fft!(c.pb, c.go, c.gf)
+  correction_adjoint!(c, modes(c, f), g)
   f
 end
 
@@ -931,9 +1046,9 @@ struct RGPUCore{D,ND,V,G,H,P1,P2,P3,P4,F,B}
 end
 
 rfft_plan(::AbstractFFTsBackend, x, region) = plan_rfft(x, region)
-rfft_plan(::FFTLBackend, x, region) = FFTL.plan_rfft(x, region)
+rfft_plan(::FFTLBackend, x, region) = FFTL.plan_rfft(x, region; buffers=false)
 brfft_plan(::AbstractFFTsBackend, X, n, region) = plan_brfft(X, n, region)
-brfft_plan(::FFTLBackend, X, n, region) = FFTL.plan_brfft(X, n, region)
+brfft_plan(::FFTLBackend, X, n, region) = FFTL.plan_brfft(X, n, region; buffers=false)
 
 function NFFT.device_rnfft_core(storage::Type{<:AbstractGPUArray}, k::Matrix, N::NTuple{D,Int}, Ñ::NTuple{D,Int},
                                 W, φ, ::Type{T}, nthreads, L1, L3, fft) where {D,T}
@@ -951,8 +1066,8 @@ function rnfft_core(N::NTuple{D}, Nh, Ñ, L1, L3, W, nd, invphi, gp, gf, fft, ba
   Ho = D == 1 ? H : fft_output(fft, H)
   pb = D == 1 ? nothing : fft_plan(fft, H, 2:D, false)
   pf = D == 1 ? nothing : fft_plan(fft, H, 2:D, true)
-  RGPUCore(N, Nh, Ñ, L1, L3, W, nd, invphi, gp, gf, H, Ho, pb, pf, brfft_plan(fft, H, Ñ[1], 1), rfft_plan(fft, gf, 1),
-           fft, backend)
+  pb, pf, c2r, r2c = shared_scratch(fft, (pb, pf, brfft_plan(fft, H, Ñ[1], 1), rfft_plan(fft, gf, 1)), backend, eltype(H))
+  RGPUCore(N, Nh, Ñ, L1, L3, W, nd, invphi, gp, gf, H, Ho, pb, pf, c2r, r2c, fft, backend)
 end
 
 Base.copy(c::RGPUCore) =
@@ -1038,7 +1153,7 @@ end
 function real_core(::Val{S}, N::NTuple{D}, Ñ, L1, L3, W, nd, cfwd, cadj, gp, F, fft, backend) where {S,D}
   E = ntuple(d -> KA.zeros(backend, complex(eltype(F)), Base.setindex(size(F), 2Ñ[d], d)...), D)
   Eo = map(x -> fft_output(fft, x), E)
-  pE = ntuple(d -> fft_plan(fft, E[d], d:d, true), D)
+  pE = shared_scratch(fft, ntuple(d -> fft_plan(fft, E[d], d:d, true), D), backend, eltype(E[1]))
   RealGPUCore{S,D,typeof(nd),eltype(cfwd),typeof(gp),typeof(E),typeof(pE),typeof(fft),typeof(backend)}(
     N, Ñ, L1, L3, W, nd, cfwd, cadj, gp, F, E, Eo, pE, fft, backend)
 end

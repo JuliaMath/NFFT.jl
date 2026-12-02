@@ -189,17 +189,16 @@ function check_range(k, lo, hi, msg)
 end
 
 # The FFT backend of a plan. The tile size and the grid size are options of the CPU code; plans on
-# a device reject them instead of ignoring them. On a device the FFT is FFTL's or the array type's
-# (AbstractFFTs).
+# a device reject them instead of ignoring them. FFTL is the default everywhere; on a device the
+# array type's FFT (AbstractFFTs) is the alternative.
 function fft_option(storage, fft, tilesize, gridsize)
   storage <: Array && return something(fft, FFTLBackend())
   tilesize === nothing && gridsize === nothing ||
     throw(ArgumentError("the options tilesize and gridsize are not supported with storage = $storage"))
   fft === nothing || fft isa Union{FFTLBackend,AbstractFFTsBackend} ||
     throw(ArgumentError("storage = $storage supports fft = FFTLBackend() or AbstractFFTsBackend(), got $fft"))
-  something(fft, default_device_fft(storage))
+  something(fft, FFTLBackend())
 end
-default_device_fft(storage) = AbstractFFTsBackend()
 
 # The grid size of a plan: `nothing` (from σ and W, see `grid_size`) or Ñ per dimension of dims. A
 # given Ñ must hold the oversampled modes (Ñ ≥ σN, the window is designed for σ) and the halo (Ñ ≥ W).

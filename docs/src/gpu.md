@@ -38,17 +38,22 @@ to a GPU plan raise an error instead of being copied.
 
 ## FFT on the GPU
 
-The option `fft` chooses the FFT of the oversampled grid: `AbstractFFTsBackend()` (the default)
-takes the FFT of the GPU package (cuFFT, rocFFT, Metal's FFT), `FFTLBackend()` FFTL's GPU kernels,
-the same pure-Julia FFT as on the CPU.
+The option `fft` chooses the FFT of the oversampled grid: `FFTLBackend()` (the default) runs FFTL's
+GPU kernels, the same pure-Julia FFT as on the CPU; `AbstractFFTsBackend()` takes the FFT of the GPU
+package (cuFFT, rocFFT, Metal's FFT).
 
 ```julia
-p = plan_nfft(k, (256, 256); storage=CuArray, fft=FFTLBackend())
+p = plan_nfft(k, (256, 256); storage=CuArray, fft=AbstractFFTsBackend())
 ```
 
-FFTL's GPU plans write into a second grid of the same size, so a plan with `FFTLBackend()` holds
-one more grid on the device. In 3D the FFT of the GPU package transforms only the slabs that hold
-modes, FFTL's the whole grid.
+On an M1 Max FFTL's FFT takes 0.5–0.7 of the time of Metal's on the grids of power-of-two modes. On
+grid sizes with large powers of 3 or 5, which the planner may choose, Metal's FFT is 2–3 times slower
+than FFTL's.
+
+FFTL's GPU plans write into a second grid of the same size and share one scratch array, the padded
+grid of the resampling. A plan with `FFTLBackend()` holds one grid more of NFFT.jl's own; the FFT
+plans of the GPU package keep work buffers of their own instead (on an M1 Max a plan with FFTL takes
+0.9–1.45 times the device memory). In 3D both transform only the lines that hold modes.
 
 The options `tilesize` and `gridsize` belong to the CPU code; GPU plans reject them. Timings are on the
 [Performance](@ref "On GPUs") page, the kernels are explained in [How NFFT.jl Works](@ref "GPUs").
