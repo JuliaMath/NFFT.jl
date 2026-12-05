@@ -382,13 +382,13 @@ const SMALL_SIZES = Dict(1 => [[256], [512], [1024], [2048], [4096]], 2 => [[16,
 clib_a(o) = [
   [task(; lib, N=SIZES[D], tol, threads, budget=opt(o, :budget, 0.1), suite="clib:a")
    for threads in opt(o, :threads, unique([1, default_threads()])) for D in opt(o, :dims, [1, 2, 3])
-   for tol in opt(o, :tols, [1e-4, 1e-8]) for lib in ["libnfftjl", "NFFT"]];
+   for tol in opt(o, :tols, [1e-4, 1e-8]) for lib in opt(o, :libs, ["libnfftjl", "NFFT"])];
   [task(; lib, N, J, L, transform, tol=1e-8, threads, budget=opt(o, :budget, 0.1), suite="clib:a")
    for threads in opt(o, :threads, unique([1, default_threads()]))
    for (transform, N, J, L) in [("rnfft", SIZES[2], prod(SIZES[2]), 1), ("nfct", SIZES[2], prod(SIZES[2]), 1),
                                 ("nfst", SIZES[2], prod(SIZES[2]), 1), ("nnfft", NNFFT_SIZES[2], prod(NNFFT_SIZES[2]), 1),
                                 ("nfft", [256, 256], 65536, 16)]
-   for lib in ["libnfftjl", "NFFT"]]]
+   for lib in opt(o, :libs, ["libnfftjl", "NFFT"])]]
 clib_b(o) = [task(; lib, N=SIZES[D], tol, threads, budget=opt(o, :budget, 0.1), suite="clib:b")
              for threads in opt(o, :threads, [default_threads()]) for D in opt(o, :dims, [1, 2, 3])
              for tol in opt(o, :tols, tolsweep("Float64"))
