@@ -106,7 +106,7 @@ function adjoint_direct!(f, p, fHat)
   f
 end
 
-LinearAlgebra.mul!(f::AbstractArray, pl::Adjoint{Complex{T},<:Union{NDFTPlan{T},NNDFTPlan{T}}}, fHat::AbstractArray) where {T} =
+LinearAlgebra.mul!(f::AbstractArray, pl::AdjointPlan{<:Union{NDFTPlan,NNDFTPlan}}, fHat::AbstractArray) =
   adjoint_direct!(f, parent(pl), fHat)
-LinearAlgebra.mul!(f::AbstractArray, pl::Transpose{T,<:Union{NDCTPlan{T},NDSTPlan{T}}}, fHat::AbstractArray) where {T} =
+LinearAlgebra.mul!(f::AbstractArray, pl::AdjointPlan{<:Union{NDCTPlan,NDSTPlan}}, fHat::AbstractArray) =
   adjoint_direct!(f, parent(pl), fHat)

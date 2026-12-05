@@ -296,15 +296,11 @@ function LinearAlgebra.mul!(fHat::AbstractArray, p::FastPlan, f::AbstractArray)
   fHat
 end
 
-# the adjoint of the complex transforms, the transpose of the real ones
-for A in (:(Adjoint{Complex{T},<:NFFTPlan{T}}), :(Adjoint{Complex{T},<:RNFFTPlan{T}}),
-          :(Transpose{T,<:NFCTPlan{T}}), :(Transpose{T,<:NFSTPlan{T}}))
-  @eval function LinearAlgebra.mul!(f::AbstractArray, pl::$A, fHat::AbstractArray) where {T}
-    p = parent(pl)
-    check_sizes(p, f, fHat)
-    transform_adjoint!(Val(p.strategy), p, p.core, f, fHat)
-    f
-  end
+function LinearAlgebra.mul!(f::AbstractArray, pl::AdjointPlan{<:FastPlan}, fHat::AbstractArray)
+  p = parent(pl)
+  check_sizes(p, f, fHat)
+  transform_adjoint!(Val(p.strategy), p, p.core, f, fHat)
+  f
 end
 
 # The core argument makes these the function barrier into code specialised on the kernel.
