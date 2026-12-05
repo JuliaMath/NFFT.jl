@@ -203,8 +203,8 @@ end
     *(adjoint(p), fHat) -> f
     *(transpose(p), fHat) -> f
 
-Apply a plan, its adjoint (NFFT, NNFFT, RNFFT) or its transpose (NFCT, NFST) and return a new
-array. `f` has size `size_in(p)` and `fHat` size `size_out(p)`; batch dimensions (`dims`) are part
+Apply a plan or its adjoint and return a new array; for the NFCT and NFST the adjoint is the
+transpose. `f` has size `size_in(p)` and `fHat` size `size_out(p)`; batch dimensions (`dims`) are part
 of both. Real data for the complex transforms (NFFT, NNFFT) is converted to complex numbers of the
 plan's precision. `mul!` writes into a given array instead.
 """
@@ -219,35 +219,13 @@ function Base.:*(p::AbstractRNFFTPlan{T}, h::AbstractArray) where {T}
   mul!(fHat, p, h)
   return fHat
 end
-function Base.:*(p::Adjoint{Complex{T},<:AbstractRNFFTPlan{T}}, fHat::AbstractArray) where {T}
-  h = similar(fHat, Complex{T}, size_out(p))
-  mul!(h, p, fHat)
-  return h
-end
-function Base.:*(p::Adjoint{Complex{T},<:AbstractRNFFTPlan{T}}, fHat::AbstractVector) where {T}
-  h = similar(fHat, Complex{T}, size_out(p))
-  mul!(h, p, fHat)
-  return h
-end
-function Base.:*(p::Adjoint{Complex{T},<:AbstractRNFFTPlan{T}}, fHat::AbstractMatrix) where {T}
+function Base.:*(p::AdjointPlan{<:AbstractRNFFTPlan{T}}, fHat::AbstractArray) where {T}
   h = similar(fHat, Complex{T}, size_out(p))
   mul!(h, p, fHat)
   return h
 end
 
-function Base.:*(p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T}}, fHat::AbstractArray{Complex{U},D}) where {T,U,D}
-  f = similar(fHat, Complex{T}, size_out(p))
-  mul!(f, p, fHat)
-  return f
-end
-
-# The following two methods are redundant but need to be defined because of a method ambiguity with Julia Base
-function Base.:*(p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T}}, fHat::AbstractVector{Complex{U}}) where {T,U}
-  f = similar(fHat, Complex{T}, size_out(p))
-  mul!(f, p, fHat)
-  return f
-end
-function Base.:*(p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T}}, fHat::AbstractArray{Complex{U},2}) where {T,U}
+function Base.:*(p::AdjointPlan{<:AbstractComplexFTPlan{T}}, fHat::AbstractArray{<:Complex}) where {T}
   f = similar(fHat, Complex{T}, size_out(p))
   mul!(f, p, fHat)
   return f
@@ -255,12 +233,7 @@ end
 
 # Real data for the complex transforms: converted to complex numbers of the plan's precision first.
 Base.:*(p::AbstractComplexFTPlan{T}, f::AbstractArray{<:Real}) where {T} = p * complex_data(T, f)
-Base.:*(p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T}}, fHat::AbstractArray{<:Real}) where {T} =
-  p * complex_data(T, fHat)
-# the two methods against the method ambiguity with Julia Base, as above
-Base.:*(p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T}}, fHat::AbstractVector{<:Real}) where {T} =
-  p * complex_data(T, fHat)
-Base.:*(p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T}}, fHat::AbstractMatrix{<:Real}) where {T} =
+Base.:*(p::AdjointPlan{<:AbstractComplexFTPlan{T}}, fHat::AbstractArray{<:Real}) where {T} =
   p * complex_data(T, fHat)
 complex_data(::Type{T}, x) where {T} = copyto!(similar(x, Complex{T}), x)
 
@@ -270,19 +243,7 @@ function Base.:*(p::AbstractRealFTPlan{T}, f::AbstractArray{U,D}) where {T,U,D}
   return fHat
 end
 
-function Base.:*(p::Transpose{T,<:AbstractRealFTPlan{T}}, fHat::AbstractArray{U,D}) where {T,U,D}
-  f = similar(fHat, T, size_out(p))
-  mul!(f, p, fHat)
-  return f
-end
-
-# The following two methods are redundant but need to be defined because of a method ambiguity with Julia Base
-function Base.:*(p::Transpose{T,<:AbstractRealFTPlan{T}}, fHat::AbstractVector{U}) where {T,U}
-  f = similar(fHat, T, size_out(p))
-  mul!(f, p, fHat)
-  return f
-end
-function Base.:*(p::Transpose{T,<:AbstractRealFTPlan{T}}, fHat::AbstractArray{U,2}) where {T,U}
+function Base.:*(p::AdjointPlan{<:AbstractRealFTPlan{T}}, fHat::AbstractArray) where {T}
   f = similar(fHat, T, size_out(p))
   mul!(f, p, fHat)
   return f

@@ -295,8 +295,8 @@ end
 spread!(c::NFFTCore, g, fs) = resample_adjoint_interior!(c, fs)
 spread!(c, g, fs) = (resampling_adjoint_stage!(c, g, fs); g)
 
-function LinearAlgebra.mul!(f::AbstractArray, pl::Adjoint{Complex{T},<:NNFFTPlan{T}}, fHat::AbstractArray) where {T}
-  p = pl.parent
+function LinearAlgebra.mul!(f::AbstractArray, pl::AdjointPlan{<:NNFFTPlan}, fHat::AbstractArray)
+  p = parent(pl)
   check_size(f, p.Nin, "output"); check_size(fHat, p.NOut, "input")
   L1, L3 = batch_sizes(p.Nin, p.dim:p.dim)
   L1 * L3 == 1 && (nnfft_adjoint!(vec(f), p.core, vec(fHat)); return f)

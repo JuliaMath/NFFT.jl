@@ -1,7 +1,7 @@
 module AbstractNFFTsEnzymeCoreExt
 
 using AbstractNFFTs, LinearAlgebra
-using AbstractNFFTs: WrappedPlan, pullback_plan
+using AbstractNFFTs: AdjointPlan, pullback_plan
 using EnzymeCore
 using EnzymeCore: EnzymeRules
 
@@ -9,9 +9,9 @@ using EnzymeCore: EnzymeRules
 # differentiates `mul!(y, p, x)` by applying p to the tangent (forward mode) and the pullback plan
 # to the cotangent (reverse mode). Without these rules Enzyme would differentiate the threaded
 # kernels and the FFT library calls of an implementation, which it cannot do correctly.
-const PlanLike = Union{AbstractFTPlan,WrappedPlan}
+const PlanLike = Union{AbstractFTPlan,AdjointPlan}
 
-EnzymeRules.inactive_type(::Type{<:AbstractFTPlan}) = true
+EnzymeRules.inactive_type(::Type{<:PlanLike}) = true
 for plan in (:plan_nfft, :plan_nfct, :plan_nfst, :plan_rnfft, :plan_nnfft)
   @eval EnzymeRules.inactive(::typeof(AbstractNFFTs.$plan), args...; kwargs...) = nothing
 end

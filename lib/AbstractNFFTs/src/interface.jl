@@ -114,77 +114,49 @@ real values at the nodes, the adjoint maps real values at the nodes to that half
 abstract type AbstractRNFFTPlan{T,D,R} <: AbstractFTPlan{T,D,R} end
 
 #####################
-# Function needed to make AbstractFTPlan an operator 
+# Function needed to make AbstractFTPlan an operator
 #####################
 
 Base.eltype(p::AbstractComplexFTPlan{T}) where T = Complex{T}
 Base.eltype(p::AbstractRealFTPlan{T}) where T = T
-# complex like its adjoint, Adjoint{Complex{T}}
+# complex like the input of the plan and the output of its adjoint
 Base.eltype(p::AbstractRNFFTPlan{T}) where T = Complex{T}
 
+# the size of the plan as a matrix, `(prod(size_out(p)), prod(size_in(p)))`, used by operator wrappers
 Base.size(p::AbstractFTPlan) = (prod(size_out(p)), prod(size_in(p)))
-Base.length(p::AbstractFTPlan) = prod(size(p))
 
-Base.size(p::Adjoint{Complex{T}, U}) where {T, U<:AbstractComplexFTPlan{T}} = 
-  (prod(size_in(p.parent)), prod(size_out(p.parent)))
+"""
+    AdjointPlan{P}
 
-Base.size(p::Transpose{T, U}) where {T, U<:AbstractRealFTPlan{T}} = 
-  (prod(size_in(p.parent)), prod(size_out(p.parent)))
+The adjoint `adjoint(p)` of a plan `p::P`. For the real transforms (NFCT, NFST) it is also the
+transpose: `transpose(p) == adjoint(p)`. For the RNFFT, whose direct transform takes the real
+part, the adjoint is taken with respect to the real inner product `Re⟨x, y⟩`.
 
-LinearAlgebra.adjoint(p::AbstractComplexFTPlan{T,D,R}) where {T,D,R} = 
-  Adjoint{Complex{T}, typeof(p)}(p)
-
-LinearAlgebra.transpose(p::AbstractRealFTPlan{T,D,R}) where {T,D,R} = 
-  Transpose{T, typeof(p)}(p)
-
-# The direct RNFFT takes the real part, so it is linear over the reals only; its adjoint is
-# taken with respect to the real inner product Re⟨x, y⟩.
-LinearAlgebra.adjoint(p::AbstractRNFFTPlan{T,D,R}) where {T,D,R} =
-  Adjoint{Complex{T}, typeof(p)}(p)
-Base.size(p::Adjoint{Complex{T}, U}) where {T, U<:AbstractRNFFTPlan{T}} =
-  (prod(size_in(p.parent)), prod(size_out(p.parent)))
-size_in(p::Adjoint{Complex{T},<:AbstractRNFFTPlan{T,D,R}}) where {T,D,R} = size_out(p.parent)
-size_out(p::Adjoint{Complex{T},<:AbstractRNFFTPlan{T,D,R}}) where {T,D,R} = size_in(p.parent)
-Base.copy(p::Adjoint{Complex{T},<:AbstractRNFFTPlan{T,D,R}}) where {T,D,R} = adjoint(copy(p.parent))
-Base.show(io::IO, p::Adjoint{Complex{T},<:AbstractRNFFTPlan{T,D,R}}) where {T,D,R} =
-  (print(io, "Adjoint "); print(io, p.parent))
-Base.show(io::IO, ::MIME{Symbol("text/plain")}, p::Adjoint{Complex{T},<:AbstractRNFFTPlan{T,D,R}}) where {T,D,R} =
-  show(io, p)
-
-size_in(p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T,D,R}}) where {T,D,R} = size_out(p.parent)
-size_out(p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T,D,R}}) where {T,D,R} = size_in(p.parent)
-
-size_in(p::Transpose{T,<:AbstractRealFTPlan{T,D,R}}) where {T,D,R} = size_out(p.parent)
-size_out(p::Transpose{T,<:AbstractRealFTPlan{T,D,R}}) where {T,D,R} = size_in(p.parent)
-
-# Transpose and Adjoint are AbstractMatrix: without the text/plain method, the REPL prints them as arrays.
-function Base.show(io::IO, mime::MIME{Symbol("text/plain")}, p::Transpose{T,<:AbstractRealFTPlan{T,D,R}}) where {T,D,R}
-  print(io, "Transposed ")
-  print(io, p.parent)
+An `AdjointPlan` applies with `*` and `mul!` like a plan and has `size_in`, `size_out`, `size`,
+`eltype`, `copy` and `parent`. An implementation of the interface defines
+`LinearAlgebra.mul!(f, p::AdjointPlan{<:MyPlan}, fHat)`.
+"""
+struct AdjointPlan{P<:AbstractFTPlan}
+  parent::P
 end
 
-function Base.show(io::IO, p::Transpose{T,<:AbstractRealFTPlan{T,D,R}}) where {T,D,R}
-  print(io, "Transposed ")
-  print(io, p.parent)
-end
+LinearAlgebra.adjoint(p::AbstractFTPlan) = AdjointPlan(p)
+LinearAlgebra.transpose(p::AbstractRealFTPlan) = AdjointPlan(p)
+LinearAlgebra.adjoint(p::AdjointPlan) = parent(p)
+LinearAlgebra.transpose(p::AdjointPlan{<:AbstractRealFTPlan}) = parent(p)
 
-function Base.show(io::IO, p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T,D,R}}) where {T,D,R}
-  print(io, "Adjoint ")
-  print(io, p.parent)
-end
+Base.parent(p::AdjointPlan) = p.parent
+Base.eltype(p::AdjointPlan) = eltype(parent(p))
+Base.size(p::AdjointPlan) = reverse(size(parent(p)))
+size_in(p::AdjointPlan) = size_out(parent(p))
+size_out(p::AdjointPlan) = size_in(parent(p))
+Base.copy(p::AdjointPlan) = AdjointPlan(copy(parent(p)))
 
-function Base.show(io::IO, mime::MIME{Symbol("text/plain")}, p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T,D,R}}) where {T,D,R}
-  print(io, "Adjoint ")
-  print(io, p.parent)
+function Base.show(io::IO, p::AdjointPlan)
+  print(io, parent(p) isa AbstractRealFTPlan ? "Transposed " : "Adjoint ")
+  print(io, parent(p))
 end
-
-function Base.copy(p::Transpose{T,<:AbstractRealFTPlan{T,D,R}}) where {T,D,R}
-  transpose(copy(p.parent))
-end
-
-function Base.copy(p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T,D,R}}) where {T,D,R}
-  adjoint(copy(p.parent))
-end
+Base.show(io::IO, ::MIME{Symbol("text/plain")}, p::AdjointPlan) = show(io, p)
 
 #####################
 # define interface
@@ -199,18 +171,12 @@ In-place transform of `f` (size `size_in(p)`) into `fHat` (size `size_out(p)`).
 @mustimplement LinearAlgebra.mul!( fHat::AbstractArray, p::AbstractFTPlan{T}, f::AbstractArray) where {T}
 
 """
-    mul!(f, p, fHat) -> f
+    mul!(f, adjoint(p), fHat) -> f
 
-In-place adjoint transform of `fHat` (size `size_out(p)`) into `f` (size `size_in(p)`).
+In-place adjoint transform of `fHat` (size `size_out(p)`) into `f` (size `size_in(p)`); for the
+NFCT and NFST the adjoint is the transpose.
 """
-@mustimplement LinearAlgebra.mul!(f::AbstractArray, p::Adjoint{Complex{T},<:AbstractComplexFTPlan{T}}, fHat::AbstractArray) where {T}
-
-"""
-    mul!(f, p, fHat) -> f
-
-In-place transposed NFCT/NFST of `fHat` (size `size_out(p)`) into `f` (size `size_in(p)`).
-"""
-@mustimplement LinearAlgebra.mul!(f::AbstractArray, p::Transpose{T,<:AbstractRealFTPlan{T}}, fHat::AbstractArray) where {T}
+@mustimplement LinearAlgebra.mul!(f::AbstractArray, p::AdjointPlan, fHat::AbstractArray)
 
 """
     size_in(p)
@@ -330,10 +296,5 @@ transform of the window function.
 """
 @mustimplement resampling_correction_adjoint!(p::AbstractFTPlan, ĝ::AbstractArray, f::AbstractArray)
 
-# Plans and their adjoints or transposes, the linear maps that automatic differentiation sees.
-# The pullback of a plan is its adjoint, for the real transforms (NFCT, NFST) its transpose; the
-# pullback of an adjoint or transposed plan is the plan itself.
-const WrappedPlan = Union{Adjoint{<:Any,<:AbstractFTPlan},Transpose{<:Any,<:AbstractFTPlan}}
-pullback_plan(plan::AbstractRealFTPlan) = transpose(plan)
-pullback_plan(plan::AbstractFTPlan) = adjoint(plan)
-pullback_plan(plan::WrappedPlan) = parent(plan)
+# The pullback of a plan is its adjoint, the pullback of an adjoint plan is the plan itself.
+pullback_plan(plan::Union{AbstractFTPlan,AdjointPlan}) = adjoint(plan)
