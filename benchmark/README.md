@@ -21,7 +21,36 @@ Run from the repository root with any Julia (the orchestrator uses the standard 
 Options: `--libs`, `--dims`, `--tols`, `--T Float32`, `--threads 1,8`, `--budget` (seconds of
 repeated calls per measurement, default 0.1), `--rounds` (`ab`; `run`: repeat all tasks, each round
 in a new random order of cases and of the tasks within a case, with the round and its load average
-in the CSV), `--densities` (`sigma`: node densities J/N, default 0.01…100), `--save`.
+in the CSV), `--densities` (`sigma`: node densities J/N, default 0.01…100), `--save`,
+`--final` (refuse to run on a tree with changes to tracked files, for measurements that go into a
+publication), `--stages` (stage times of the NFFT.jl CPU rows), `--calls-per-sync n` (GPU timing, see
+below), `--fft FFTL,FFTW` or `--fft FFTL,vendor` (`sigma`, `fftshare`, `gpufft`: every task with each
+FFT backend).
+
+## Metadata
+
+The CSV header records machine, Julia version, the NFFT.jl commit, the command, the load average at
+start and end, whether the run was `--final`, the thread counts, every library with its version and
+the FFTs that the NFFT.jl rows ran on. The commit is taken once when the run starts and is the same
+in every row; `+` marks changes to tracked files. Each row also records:
+
+- `lib_version`: the library itself (FINUFFT and cuFINUFFT: the version of the release binary or of
+  the source a local build was made from; ducc0 likewise; NonuniformFFTs.jl, mlx-nufft with its
+  commit if installed from git), `lib_wrapper` the package through which it is called (FINUFFT.jl,
+  Ducc0.jl, PythonCall), `lib_build` how it was built (a release binary, or the source commit and
+  the flags of a local build, from the CMake cache of its build directory or from a `buildinfo.txt`
+  next to the library or in a directory above it, with lines `source = …`, `flags = …` and
+  optionally `commit = …`), `lib_library` its path;
+- `fft_backend`: the FFT of the row (NFFT.jl: FFTL or FFTW with their versions, on a GPU FFTL or the
+  vendor's FFT; the others: the FFT they link);
+- `strategy`: NFFT.jl's batch strategy (`single`, `slices`, `loop`, `lead`, `trail`), `t_model`:
+  the cost model's prediction of trafo + adjoint (s) for the row's W, grid and nodes;
+- `variant`: the variant of a library's plan (FFT backend, ablation switches `ablate`, `measure`,
+  cuFINUFFT's options `lib_opts`), part of the key that matches measurements across runs;
+- `calls_per_sync`: the GPU timing (below);
+- `st_trafo_*`, `st_adj_*` (with `--stages` and in the suites that need them): the stage times of
+  NFFT.jl's CPU core (zero fill, resampling correction, FFT, halo, resampling), each the minimum
+  over the calls of the budget.
 
 ## How it works
 
@@ -89,24 +118,29 @@ python3 -m venv .venv-mlx && .venv-mlx/bin/pip install mlx-nufft
 MLX_NUFFT_PYTHON=$PWD/.venv-mlx/bin/python julia benchmark/bench.jl run metal
 ```
 
-Without `MLX_NUFFT_PYTHON` its tasks are skipped. GPU timings include a synchronisation after
-every call.
+Without `MLX_NUFFT_PYTHON` its tasks are skipped.
+
+GPU timing is throughput for every library: each sample times `calls_per_sync` calls back to back
+and one synchronisation, divided by their number (default 10 in the GPU suites, `--calls-per-sync`
+or `BENCH_CALLS_PER_SYNC` otherwise; recorded per row). A synchronisation per call has a floor of
+≈ 0.4 ms on an M1 Max and would hide the grid and FFT costs of small transforms.
 
 ## Nvidia GPUs
 
-`run cuda` compares NFFT.jl on CUDA (`storage = CuArray`) with NonuniformFFTs.jl on CUDA, data on
-the GPU, Float64 and Float32, tolerance sweep, J = |N|; `--sizes big` for 2^22, 2048², 160³ instead
-of 2^18, 512², 64³. cuFINUFFT runs the same problems from Python (`pip install cufinufft cupy-cuda12x`)
-and writes its own CSV:
+`run cuda` compares NFFT.jl on CUDA (`storage = CuArray`) with NonuniformFFTs.jl and cuFINUFFT on
+CUDA, data on the GPU, Float64 and Float32, tolerance sweep, J = |N|; `--sizes big` for 2^22, 2048²,
+160³ instead of 2^18, 512², 64³. cuFINUFFT runs through FINUFFT.jl (`envs/cufinufft`, the release
+binary of cufinufft_jll, or a local build through the preference `libcufinufft_path` of
+cufinufft_jll in `envs/cufinufft/LocalPreferences.toml`) with every combination of its GPU method
+(1, 2, and 3 from FINUFFT 2.6) and upsampling factor (2 and 1.25) as `lib_opts`; the evaluation takes
+the best combination per case.
 
 ```
 CUDA_VISIBLE_DEVICES=5 julia benchmark/bench.jl run cuda --sizes big
-CUDA_VISIBLE_DEVICES=5 python benchmark/cufinufft_bench.py big > cufinufft-big.csv
-CUDA_VISIBLE_DEVICES=5 julia benchmark/bench.jl run batch --libs "NFFT CUDA" --T Float64,Float32
-CUDA_VISIBLE_DEVICES=5 python benchmark/cufinufft_bench.py batch > cufinufft-batch.csv
+CUDA_VISIBLE_DEVICES=5 julia benchmark/bench.jl run batch --libs "NFFT CUDA,cuFINUFFT" --T Float64,Float32
 ```
 
-The cuFINUFFT reference uses the nodes rounded to the precision the library receives them in.
+`cufinufft_bench.py` is the earlier Python driver of cuFINUFFT (CSV of 2026-10-31 in `results/`).
 
 ## Native builds of the competitors
 
@@ -172,3 +206,46 @@ julia benchmark/bench.jl run fftflags                      # 96 tasks
 Delivered error against the requested tolerance (`err_trafo`, `err_adj` against `tol`) for every CPU
 library: uniform random nodes and nodes on a regular lattice (`cartesian`, the first J points of an
 n^D lattice from −1/2 with spacing 1/n), the tolerance sweep of `pareto`, Float64 and Float32.
+
+## Suites of the paper campaign
+
+```
+julia benchmark/bench.jl run measure --final --rounds 3        # planner, measure = true, every σ (#3)
+julia benchmark/bench.jl run ablation --final --rounds 3       # switches and paths, stage times (#8)
+julia benchmark/bench.jl run fftshare --final                  # stage times on the standard sizes (#9)
+julia benchmark/bench.jl run gpufft --final                    # FFT alone, Metal (#12a)
+julia benchmark/bench.jl run sigma --final --libs "NFFT Metal" --T Float32 --fft FFTL,vendor   # (#12b)
+julia benchmark/bench.jl run small --final --rounds 3          # small transforms (#16)
+julia benchmark/bench.jl run clib --final                      # C library and Python (#21)
+```
+
+- `measure`: the cases of `sigma` with every σ of the kernel table at its smallest W, the
+  planner's choice, and the plan option `measure = true`, at 1 and 8 threads. `t_model` against
+  `t_trafo + t_adj` is the cost model's accuracy; the fastest admissible σ is the reference.
+- `ablation`: on the 8 cases of the decomposition (Float64, 1e-8, 1 and 8 threads) NFFT.jl with each
+  ablation switch of `src/ablation.jl` alone (`variant` "single:…", own parameters), and the
+  cumulative paths to NFFT.jl 0.14 and to FINUFFT 2.6-dev ("0.14:…", "finufft:…": the rule's
+  parameters on FFTL as the base, then the steps forward 1, 1+2, … and backward from the last step,
+  and the original library). The FFT is the first step of both paths (FFTL → FFTW's per-dimension
+  passes), then FFTW's whole-grid plan. Every NFFT.jl row has its stage times.
+- `fftshare`: NFFT.jl with its stage times on the sizes and tolerances of `pareto`, the densities of
+  `density` and the sizes of `sizes`; `--fft FFTL,FFTW` for both CPU backends.
+- `gpufft` (transform `fft`): the FFT alone on a GPU, FFTL out of place against the vendor's FFT in
+  place, forward and backward, on powers of two and on grids with factors 3 and 5 (Float32;
+  `--libs "NFFT CUDA" --T Float32,Float64` on CUDA). Time per point: `t_trafo / prod(N)`. The
+  in-place plan is timed on an array of zeros (repeated transforms of data would overflow; the time
+  does not depend on the values) and checked on the data.
+- `small`: 1D and 2D sizes around 10³ modes, J = |N|, NFFT.jl with its limit on the tasks per stage
+  and without it (`ablate` "stagetasks=all"), and ducc; 8 threads.
+- `clib`: (a) `libnfftjl` called from C (`libnfftjl/bench/bench.c`, one process per task) against
+  NFFT.jl in Julia on the same problems, NFFT and adjoint at 1e-4 and 1e-8, one case each of RNFFT,
+  NFCT, NFST, NNFFT and a batch, 1 and 8 threads; (b) the Python package `nfftjl` against FINUFFT's
+  Python interface (`bindings/python/bench/bench_case.py`) at the tolerances of `pareto`; (c) NFFT.jl
+  in a fresh Julia process. Every row of a fresh process has `t_init` (loading the library or
+  package; libnfftjl and nfftjl start their Julia runtime there), `t_first_plan`, `t_first_trafo`,
+  `t_first_adj`. Needs `libnfftjl/build.sh` (also builds the driver and writes
+  `build/buildinfo.txt`) and for (b) the interpreters in `NFFTJL_PYTHON` (with the nfftjl wheel of
+  this commit, `bindings/python/build_wheel.sh`, and finufft from PyPI) and `FINUFFT_NATIVE_PYTHON`
+  (finufft built from source with native flags, e.g.
+  `CMAKE_ARGS="-DFINUFFT_ARCH_FLAGS=-mcpu=native" pip install --no-binary finufft finufft`; put a
+  `buildinfo.txt` into the root of the virtual environment). Libraries without them are skipped.

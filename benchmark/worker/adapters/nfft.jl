@@ -8,19 +8,54 @@ const KIND_PLANS = Dict("nfft" => :plan_nfft, "rnfft" => :plan_rnfft, "nfct" => 
 supports(task) = isdefined(AbstractNFFTs, KIND_PLANS[task["transform"]]) ? nothing :
                  "no $(task["transform"]) in this revision"
 
-# the plan keywords of the FFT backend (adapters for an ablation with another backend override
-# this, e.g. `(; fft = NFFT.FFTLBackend())`)
-fft_kw() = (;)
+# Variants of the plan from the task:
+# * `fft_backend`: "FFTL" or "FFTW" (FFTW's ESTIMATE); without it the plan's default
+# * `ablate`: ablation switches of src/ablation.jl as "name=value;…" (`NFFT.ablate!` around the plan),
+#   and `tilesize=n`, a plan option
+# * `measure`: the plan option `measure = true`
+const TASKS = isdefined(Main, :CFG) ? Main.CFG["task"] : []
+if any(t -> get(t, "fft_backend", "") == "FFTW", TASKS)
+  import FFTW
+end
+
+# the plan keyword of the FFT backend (the adapter `nfft_fftl.jl` overrides it)
+function fft_kw(task)
+  b = get(task, "fft_backend", "")
+  b == "FFTW" ? (; fft = NFFT.FFTWBackend()) : b == "FFTL" ? (; fft = NFFT.FFTLBackend()) : (;)
+end
+
+parse_value(v) = v == "true" ? true : v == "false" ? false : something(tryparse(Int, v), Symbol(v))
+function variant(task)
+  kw = Dict{Symbol,Any}(); sw = Dict{Symbol,Any}()
+  get(task, "measure", false) && (kw[:measure] = true)
+  for item in split(get(task, "ablate", ""), ";"; keepempty=false)
+    k, v = strip.(split(item, "="; limit=2))
+    k == "tilesize" ? (kw[:tilesize] = parse(Int, v)) : (sw[Symbol(k)] = parse_value(v))
+  end
+  merge((; kw...), fft_kw(task)), (; sw...)
+end
+function with_ablation(f, sw)
+  isempty(sw) && return f()
+  NFFT.ablate!(; sw...)
+  try
+    f()
+  finally
+    NFFT.ablate!()
+  end
+end
 
 function plan(prob, tol)
-  prob.task["transform"] == "nnfft" && return AbstractNFFTs.plan_nnfft(NFFT.backend(), prob.k, prob.src; reltol=tol, fft_kw()...)
-  D = length(prob.N); L = size(prob.y, 2)
-  N = L == 1 ? prob.N : (prob.N..., L)
-  f = getfield(AbstractNFFTs, KIND_PLANS[prob.task["transform"]])
-  haskey(prob.task, "rule") && return rule_plan(f, prob, N, tol)
-  haskey(prob.task, "sigma_req") || return f(NFFT.backend(), prob.k, N; reltol=tol, dims=1:D, fft_kw()...)
-  e = smallest_width(prob.task["sigma_req"], tol, prob.N, eltype(prob.k))
-  f(NFFT.backend(), prob.k, N; reltol=tol, dims=1:D, window=e.window, W=e.W, σ=e.σ, fft_kw()...)
+  kw, sw = variant(prob.task)
+  with_ablation(sw) do
+    prob.task["transform"] == "nnfft" && return AbstractNFFTs.plan_nnfft(NFFT.backend(), prob.k, prob.src; reltol=tol, kw...)
+    D = length(prob.N); L = size(prob.y, 2)
+    N = L == 1 ? prob.N : (prob.N..., L)
+    f = getfield(AbstractNFFTs, KIND_PLANS[prob.task["transform"]])
+    haskey(prob.task, "rule") && return rule_plan(f, prob, N, tol, kw)
+    haskey(prob.task, "sigma_req") || return f(NFFT.backend(), prob.k, N; reltol=tol, dims=1:D, kw...)
+    e = smallest_width(prob.task["sigma_req"], tol, prob.N, eltype(prob.k))
+    f(NFFT.backend(), prob.k, N; reltol=tol, dims=1:D, window=e.window, W=e.W, σ=e.σ, kw...)
+  end
 end
 
 # The parameters another library would choose (src/rules.jl): its window as a CustomWindow, its W, and
@@ -35,15 +70,15 @@ struct RulePlan{P,Q}
   N::Vector{Int}
 end
 
-function rule_plan(f, prob, N, tol)
+function rule_plan(f, prob, N, tol, kw=(;))
   c = Rules.choose(prob.task["rule"], eltype(prob.k), prob.N, size(prob.k, 2), tol; threads=Threads.nthreads())
   D = length(prob.N)
   window(ci) = NFFT.CustomWindow(Rules.window(ci))
   function mk(ci)
     has_gridsize() && return f(NFFT.backend(), prob.k, N; reltol=tol, dims=1:D, window=window(ci), W=ci.W,
-                               σ=minimum(ci.grid ./ collect(prob.N)), gridsize=Tuple(ci.grid), fft_kw()...)
+                               σ=minimum(ci.grid ./ collect(prob.N)), gridsize=Tuple(ci.grid), kw...)
     allequal(ci.grid ./ collect(prob.N)) || throw(Unsupported("the grid of the rule is not one σ for all dimensions"))
-    f(NFFT.backend(), prob.k, N; reltol=tol, dims=1:D, window=window(ci), W=ci.W, σ=(ci.grid[1] - 0.5) / prob.N[1], fft_kw()...)
+    f(NFFT.backend(), prob.k, N; reltol=tol, dims=1:D, window=window(ci), W=ci.W, σ=(ci.grid[1] - 0.5) / prob.N[1], kw...)
   end
   p = mk(c.trafo)
   RulePlan(p, c.trafo == c.adjoint ? p : mk(c.adjoint), c, collect(prob.N))
@@ -77,8 +112,28 @@ function params(p::RulePlan)
   N = p.N; q, qa = NFFT.parameters(p.trafo), NFFT.parameters(p.adjoint)
   g, ga = grid_of(p.trafo, N), grid_of(p.adjoint, N)
   Dict{String,Any}("W" => q.W, "sigma" => g[1] / N[1], "window" => p.choice.trafo.window, "grid" => g,
-                   "grid_adj" => ga, "rep_W" => q.W, "rep_W_adj" => qa.W, "rep_grid" => g, "rep_grid_adj" => ga)
+                   "grid_adj" => ga, "rep_W" => q.W, "rep_W_adj" => qa.W, "rep_grid" => g, "rep_grid_adj" => ga,
+                   plan_info(p.trafo)...)
 end
+
+# The FFT backend of a plan with its version, the batch strategy, and the cost model's prediction of
+# trafo + adjoint (s) for the plan's W, grid and nodes, with the model of the plan's storage.
+function plan_info(p)
+  r = Dict{String,Any}()
+  hasproperty(p, :fft) && (r["fft_backend"] = fft_name(p.fft))
+  hasproperty(p, :strategy) && (r["strategy"] = string(p.strategy))
+  if isdefined(NFFT, :predicted_cost) && p isa NFFT.NFFTPlan && hasproperty(p, :dims)
+    T = real(eltype(p)); N = p.N[p.dims]; q = NFFT.parameters(p)
+    r["t_model"] = 1e-3 * NFFT.predicted_cost(p.options.storage, T, q.W, prod(grid_of(p, N)), size(p.k, 2), length(N))
+  end
+  r
+end
+pkgv(name) = (ms = [m for m in values(Base.loaded_modules) if nameof(m) == name];
+              isempty(ms) ? "?" : string(pkgversion(first(ms))))
+fft_name(b) = isdefined(NFFT, :FFTLBackend) && b isa NFFT.FFTLBackend ? "FFTL $(pkgv(:FFTL))" :
+              isdefined(NFFT, :FFTWBackend) && b isa NFFT.FFTWBackend ?
+                "FFTW $(pkgv(:FFTW)) flags $(b.flags == 1 << 6 ? "ESTIMATE" : b.flags)" :
+              string(nameof(typeof(b)))
 
 function params(p)
   # NNFFT: the window of the spreading and the size of the inner NFFT
@@ -88,7 +143,34 @@ function params(p)
   q = NFFT.parameters(p)
   r = Dict{String,Any}("W" => q.W, "sigma" => q.σ, "window" => string(nameof(typeof(q.window))))
   p isa NFFT.NFFTPlan && hasproperty(p, :dims) && isdefined(NFFT, :grid_size) && (r["grid"] = grid_of(p, p.N[p.dims]))
+  merge!(r, plan_info(p))
+end
+
+# Stage times of the CPU core (NFFT.TIME_STAGES): for trafo and adjoint the minimum of each stage
+# over the calls of `budget` seconds, as st_<dir>_<stage> (s). A stage that a transform does not run
+# is left out; batch plans record their last slice.
+function stages(p, prob, budget)
+  isdefined(NFFT, :TIME_STAGES) || return Dict{String,Any}()
+  x, y = natural(prob); outT = similar(y); outA = similar(x)
+  r = Dict{String,Any}()
+  NFFT.TIME_STAGES[] = true
+  try
+    for (dir, f) in (("trafo", () -> trafo!(p, outT, x)), ("adj", () -> adjoint!(p, outA, y)))
+      fill!(NFFT.STAGE_TIMES, NaN)
+      f()
+      s = fill(Inf, length(NFFT.STAGES)); t0 = time(); n = 0
+      while n < 3 || (time() - t0 < budget && n < 1000)
+        f(); s .= min.(s, NFFT.STAGE_TIMES); n += 1
+      end
+      for (i, st) in enumerate(NFFT.STAGES)
+        st === :sort || isnan(s[i]) || (r["st_$(dir)_$(st)"] = s[i])
+      end
+    end
+  finally
+    NFFT.TIME_STAGES[] = false
+  end
   r
 end
 
-libinfo() = Dict{String,Any}("version" => string(pkgversion(NFFT)), "library" => dirname(dirname(pathof(NFFT))))
+libinfo() = Dict{String,Any}("version" => "NFFT.jl $(pkgversion(NFFT))", "library" => dirname(dirname(pathof(NFFT))),
+                             "build" => "Julia $(VERSION)")

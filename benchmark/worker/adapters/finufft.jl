@@ -44,6 +44,7 @@ function plan(prob, tol; debug=0)
     end
   end
 end
+params(p) = Dict{String,Any}("fft_backend" => "FFTW (linked by the library)")
 trafo!(p, out, x) = FINUFFT.finufft_exec!(p[1], x, out)
 adjoint!(p, out, y) = FINUFFT.finufft_exec!(p[2], y, out)
 release!(p) = foreach(FINUFFT.finufft_destroy!, p)
@@ -69,4 +70,13 @@ function reported(prob, tol)
   r
 end
 
-libinfo() = Dict{String,Any}("version" => string(pkgversion(FINUFFT)), "library" => finufft_jll.libfinufft_path)
+# The library itself: the finufft_jll release, or a local build with the version of its CMakeLists.
+function libinfo()
+  lib = finufft_jll.libfinufft_path
+  src, build = build_of(lib)
+  m = isempty(src) ? nothing : match(r"project\(FINUFFT VERSION ([0-9.]+)", read(joinpath(src, "CMakeLists.txt"), String))
+  version = isempty(src) ? "FINUFFT $(pkgversion(finufft_jll))" :
+            "FINUFFT " * (m === nothing ? "?" : m[1]) * " (" * basename(src) * ")"
+  Dict{String,Any}("version" => version, "wrapper" => "FINUFFT.jl $(pkgversion(FINUFFT))", "library" => lib,
+                   "build" => build)
+end

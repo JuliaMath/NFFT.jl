@@ -30,6 +30,11 @@ for lib in openblas gfortran quadmath gomp crypto ssl git2 ssh2 curl nghttp2 std
   rm -f build/lib/julia/lib${lib}*.{so,dylib,dll} build/lib/julia/lib${lib}*.so.* build/bin/lib${lib}*.dll
 done
 cc -O2 -o test/test test/test.c -Iinclude -Lbuild/lib -lnfftjl -lm -Wl,-rpath,"$(pwd)/build/lib"
+cc -O2 -o bench/bench bench/bench.c -Iinclude -Lbuild/lib -lnfftjl -lm -Wl,-rpath,"$(pwd)/build/lib"
+# what the benchmark records about this build (benchmark/worker/worker.jl, build_of)
+commit=$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- .. && echo "" || echo "+")
+printf 'source = %s\ncommit = %s\nflags = juliac --trim=safe, JULIA_CPU_TARGET=%s, %s\n' \
+  "$(cd .. && pwd)" "$commit" "$JULIA_CPU_TARGET" "$(julia --version)" > build/buildinfo.txt
 for src in examples/*.c; do
   cc -O2 -o "${src%.c}" "$src" -Iinclude -Lbuild/lib -lnfftjl -lm -Wl,-rpath,"$(pwd)/build/lib"
 done

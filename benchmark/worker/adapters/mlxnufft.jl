@@ -39,7 +39,17 @@ trafo!(p, out, x) = (out.a = LAST[] = p[1]._plan.execute(x.a; return_np=false); 
 adjoint!(p, out, y) = (out.a = LAST[] = p[2]._plan.execute(y.a; return_np=false); out)
 
 params(p) = Dict{String,Any}("W" => PythonCall.pyconvert(Int, p[1]._plan.w),
-                             "sigma" => PythonCall.pyconvert(Float64, p[1]._plan.sigma), "window" => "ES")
+                             "sigma" => PythonCall.pyconvert(Float64, p[1]._plan.sigma), "window" => "ES",
+                             "fft_backend" => "MLX FFT")
 
-libinfo() = isempty(PYEXE) ? Dict{String,Any}() :
-  Dict{String,Any}("version" => PythonCall.pyconvert(String, py("mlx_nufft").__version__), "library" => PYEXE)
+# The version of the package and, if it was installed from a git checkout, its commit (PEP 610).
+function libinfo()
+  isempty(PYEXE) && return Dict{String,Any}()
+  md = py("importlib.metadata")
+  url = PythonCall.pyconvert(Union{Nothing,String}, md.distribution("mlx-nufft").read_text("direct_url.json"))
+  commit = url === nothing ? nothing : match(r"\"commit_id\":\s*\"([0-9a-f]{7})", url)
+  Dict{String,Any}("version" => "mlx-nufft " * PythonCall.pyconvert(String, py("mlx_nufft").__version__) *
+                                (commit === nothing ? "" : " (" * commit[1] * ")"),
+                   "wrapper" => "PythonCall $(pkgversion(PythonCall))", "library" => PYEXE,
+                   "build" => "MLX " * PythonCall.pyconvert(String, py("mlx.core").__version__))
+end

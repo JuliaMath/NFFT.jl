@@ -18,7 +18,9 @@ adjoint!(p, out, y) = NonuniformFFTs.exec_type1!(out, p, y)
 upload(x) = CUDA.CuArray(x)
 tohost(x) = Array(x)
 sync() = CUDA.synchronize()
-params(p) = Dict{String,Any}("W" => 2NonuniformFFTs.Kernels.half_support(first(p.kernels)), "sigma" => Float64(p.σ))
+params(p) = Dict{String,Any}("W" => 2NonuniformFFTs.Kernels.half_support(first(p.kernels)), "sigma" => Float64(p.σ),
+                             "fft_backend" => "cuFFT $(CUDA.CUFFT.version())")
 
-libinfo() = Dict{String,Any}("version" => string(pkgversion(NonuniformFFTs), ", CUDA ", pkgversion(CUDA)),
-                             "library" => dirname(dirname(pathof(NonuniformFFTs))))
+libinfo() = Dict{String,Any}("version" => "NonuniformFFTs.jl $(pkgversion(NonuniformFFTs))",
+                             "library" => dirname(dirname(pathof(NonuniformFFTs))),
+                             "build" => "Julia $(VERSION), CUDA.jl $(pkgversion(CUDA))")

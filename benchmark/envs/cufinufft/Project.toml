@@ -1,0 +1,4 @@
+[deps]
+CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
+FINUFFT = "d8beea63-0952-562e-9c6a-8e8ef7364055"
+cufinufft_jll = "d94e68af-94a2-5465-a03a-ccb69bb7181e"

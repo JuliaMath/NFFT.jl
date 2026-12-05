@@ -28,6 +28,13 @@ const LIBS = Dict(
   "NonuniformFFTs CUDA" => (env=joinpath(ROOT, "envs", "nonuniformfftscuda"), adapter="nonuniformffts_cuda.jl"),
   "mlx-nufft" => (env=joinpath(ROOT, "envs", "mlxnufft"), adapter="mlxnufft.jl"),
   "FINUFFT 2.5" => (env=joinpath(ROOT, "envs", "finufft25"), adapter="finufft.jl"),
+  "cuFINUFFT" => (env=joinpath(ROOT, "envs", "cufinufft"), adapter="cufinufft.jl"),
+  "NFFT port" => (env=joinpath(ROOT, "envs", "nfft"), adapter="portcpp.jl"),
+  "libnfftjl" => (env=joinpath(ROOT, "envs", "nfft"), adapter="libnfftjl.jl"),
+  "NFFT fresh" => (env=joinpath(ROOT, "envs", "nfft"), adapter="nfft_fresh.jl"),
+  "nfftjl Python" => (env=joinpath(ROOT, "envs", "nfft"), adapter="python_case.jl"),
+  "FINUFFT Python wheel" => (env=joinpath(ROOT, "envs", "nfft"), adapter="python_case.jl"),
+  "FINUFFT Python native" => (env=joinpath(ROOT, "envs", "nfft"), adapter="python_case.jl"),
 )
 
 const COLUMNS = ["suite", "lib", "transform", "D", "N", "J", "L", "nodes", "T", "threads", "tol", "tol_used", "sigma_req", "round", "load",
@@ -35,7 +42,11 @@ const COLUMNS = ["suite", "lib", "transform", "D", "N", "J", "L", "nodes", "T", 
                  "alloc_trafo", "alloc_adj", "W", "sigma", "grid", "grid_adj", "window", "fft_flag", "lib_version", "lib_library",
                  "rule", "rule_tol", "rule_window", "rule_W", "rule_W_adj", "rule_sigma", "rule_sigma_adj", "rule_beta", "rule_beta_adj",
                  "rule_grid", "rule_grid_adj", "rep_W", "rep_W_adj", "rep_sigma", "rep_sigma_adj", "rep_beta", "rep_beta_adj",
-                 "rep_grid", "rep_grid_adj", "rule_dev", "grid_rounded", "commit", "skipped", "error"]
+                 "rep_grid", "rep_grid_adj", "rule_dev", "grid_rounded",
+                 "variant", "ablate", "measure", "lib_opts", "fft_backend", "strategy", "calls_per_sync", "t_model",
+                 "lib_wrapper", "lib_build", "lib_threads", "t_init", "t_first_plan", "t_first_trafo", "t_first_adj",
+                 ["st_$(d)_$(s)" for d in ("trafo", "adj") for s in ("zero", "correction", "fft", "halo", "resampling")]...,
+                 "commit", "skipped", "error"]
 
 julia() = `$(Base.julia_cmd()) --startup-file=no`
 
@@ -45,11 +56,13 @@ function libspec(name)
   LIBS[name]
 end
 
-# Instantiate an environment once (its Manifest.toml is not versioned).
+# Instantiate an environment once (its Manifest.toml is not versioned), and again when its
+# Project.toml changed.
 function ensure_env(env)
-  isfile(joinpath(env, "Manifest.toml")) && return
+  man = joinpath(env, "Manifest.toml")
+  isfile(man) && mtime(man) >= mtime(joinpath(env, "Project.toml")) && return
   @info "instantiating $env"
-  run(`$(julia()) --project=$env -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'`)
+  run(`$(julia()) --project=$env -e 'using Pkg; Pkg.resolve(); Pkg.instantiate(); Pkg.precompile()'`)
 end
 
 # NFFT.jl at a git revision: a worktree of this repository and an environment developing it.
@@ -134,8 +147,7 @@ function run_group(lib, threads, tasks; io=stdout)
   cmd = `$(julia()) --project=$(spec.env) --threads=$threads $(joinpath(ROOT, "worker", "worker.jl")) $tfile $rfile`
   ok = success(pipeline(cmd; stdout=io, stderr=stderr))
   res = isfile(rfile) ? TOML.parsefile(rfile)["result"] : Dict{String,Any}[]
-  commit = repo_commit()
-  foreach(r -> r["commit"] = commit, res)
+  foreach(r -> r["commit"] = COMMIT[], res)
   if !ok
     println(io, "   worker failed after $(length(res)) of $(length(tasks)) tasks")
     for t in tasks[length(res)+1:end]
@@ -161,6 +173,15 @@ function repo_commit()
   sha = readchomp(`git -C $REPO rev-parse --short HEAD`)
   dirty = !isempty(readchomp(`git -C $REPO status --porcelain --untracked-files=no`))
   dirty ? sha * "+" : sha
+end
+# The commit of a run, taken when it starts, for the header and every row ("+": changes to tracked
+# files). `--final` refuses to start from a tree with changes.
+const COMMIT = Ref("")
+function start_run(; final=false)
+  COMMIT[] = repo_commit()
+  final && endswith(COMMIT[], "+") &&
+    error("--final needs a clean tree: commit or remove the changes to tracked files of $REPO")
+  COMMIT[]
 end
 
 csvcell(v::AbstractVector) = join(v, "x")
@@ -242,15 +263,27 @@ end
 const LOAD_START = Ref("")
 loadavg() = join(round.(Sys.loadavg(); digits=2), " ")
 
-meta_info(suite, args) = Dict{String,Any}("date" => string(now()), "machine" => machine(),
-  "cpu" => Sys.CPU_NAME, "julia" => string(VERSION), "commit" => repo_commit(),
-  "suite" => suite, "command" => join(args, " "), "load_start" => LOAD_START[], "load_end" => loadavg())
+# The header of a results file. With results: the thread counts, the libraries with their versions
+# and the FFTs the NFFT.jl rows ran on.
+function meta_info(suite, args, results=Dict{String,Any}[])
+  m = Dict{String,Any}("date" => string(now()), "machine" => machine(), "cpu" => Sys.CPU_NAME,
+    "julia" => string(VERSION), "commit" => isempty(COMMIT[]) ? repo_commit() : COMMIT[], "suite" => suite,
+    "command" => join(args, " "), "load_start" => LOAD_START[], "load_end" => loadavg(),
+    "final" => "--final" in args)
+  vals(c) = join(sort(unique(string(r[c]) for r in results if !isempty(string(get(r, c, ""))))), "; ")
+  if !isempty(results)
+    m["threads"] = vals("threads")
+    m["libraries"] = join(sort(unique(string(r["lib"], ": ", get(r, "lib_version", "")) for r in results)), "; ")
+    m["fft_backends"] = vals("fft_backend")
+  end
+  m
+end
 
 # ── comparison ───────────────────────────────────────────────────────────────────────────────
 
 key(r; lib=true) = (lib ? r["lib"] : "", r["transform"], r["N"], r["J"], get(r, "L", 1), r["nodes"], r["T"],
                     r["threads"], r["tol"], get(r, "sigma_req", ""), get(r, "rule", ""), get(r, "fft_flag", ""),
-                    get(r, "round", ""))
+                    get(r, "variant", ""), get(r, "round", ""))
 ok(r) = get(r, "skipped", "") == "" && get(r, "error", "") == ""
 geomean(x) = isempty(x) ? NaN : exp(sum(log, x) / length(x))
 

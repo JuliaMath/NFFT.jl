@@ -5,4 +5,4 @@
 include(joinpath(@__DIR__, "nfft.jl"))
 import FFTL
 
-fft_kw() = (; fft = NFFT.FFTLBackend())
+fft_kw(task) = (; fft = NFFT.FFTLBackend())
