@@ -6,7 +6,9 @@ end
 Base.setindex!(ref::BackendReference, val::Union{Missing, AbstractNFFTBackend}) = ref.ref[] = val
 Base.setindex!(ref::BackendReference, val::Module) = setindex!(ref, val.backend())
 Base.getindex(ref::BackendReference) = getindex(ref.ref)::Union{Missing, AbstractNFFTBackend}
-Base.convert(::Type{BackendReference}, val::AbstractNFFTBackend) = BackendReference(val)
+# `with(nfft_backend => x)` takes what `set_active_backend!` takes
+Base.convert(::Type{BackendReference}, val::Union{Missing, AbstractNFFTBackend}) = BackendReference(val)
+Base.convert(::Type{BackendReference}, val::Module) = BackendReference(val.backend())
 const nfft_backend = ScopedValue(BackendReference(missing))
 
 """

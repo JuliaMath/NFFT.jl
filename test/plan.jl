@@ -11,6 +11,13 @@ using FFTW
       @test AbstractNFFTs.active_backend() isa NFFTBackend
     end
     @test ismissing(AbstractNFFTs.active_backend())
+    # a scoped backend takes what set_active_backend! takes: a module or missing
+    with(nfft_backend => NFFT) do
+      @test AbstractNFFTs.active_backend() isa NFFTBackend
+      with(nfft_backend => missing) do
+        @test ismissing(AbstractNFFTs.active_backend())
+      end
+    end
     NFFT.activate!()
     @test AbstractNFFTs.active_backend() isa NFFTBackend
   end
@@ -21,6 +28,14 @@ using FFTW
   f = randn(rng, ComplexF64, N); fHat = randn(rng, ComplexF64, J)
 
   @testset "argument errors" begin
+    @test_throws ArgumentError plan_nfft(rand(rng, 3) .- 0.5, -4)              # size
+    @test_throws ArgumentError plan_nfft(rand(rng, 1, 3) .- 0.5, (8, 0); dims=1)
+    @test_throws ArgumentError plan_nfft(k, N; eltype=Int)
+    @test_throws ArgumentError plan_nfft(k, N; eltype=Float16)
+    @test_throws ArgumentError plan_nfft(k, N; eltype=BigFloat)                # FFTL: Float32/Float64
+    @test_throws ArgumentError plan_nfft(k, N; tilesize=0)
+    @test_throws ArgumentError plan_nfft(k, N; fft=:fftw)
+    @test_throws ArgumentError plan_nfft(k, N; measure=1)
     @test_throws ArgumentError plan_nfft(zeros(1, 4), (2, 2))               # node dimension
     @test_throws ArgumentError plan_nfft([-1.6 0.3; 0.2 -0.1], (4, 4))      # node beyond ±1
     @test_throws ArgumentError plan_nfft([-0.3 0.3; 0.3 NaN], (4, 4))       # NaN node

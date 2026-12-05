@@ -20,14 +20,15 @@ out_ndims(::NTuple{D,Int}, kwargs) where {D} = Val(out_ndims(Val(D), get(kwargs,
 function fast_plan(::Type{P}, k::AbstractMatrix, N::NTuple{D,Int}, g::GenericOptions{T}, ::Val{R}=Val(D - length(g.dims) + 1);
                    window=:auto, W=nothing, σ=nothing, fft=nothing, tilesize=nothing, gridsize=nothing,
                    measure=false) where {P,D,T,R}
-  fft = fft_option(g.storage, fft, tilesize, gridsize)
+  fft = fft_option(g.storage, fft, tilesize, gridsize, T)
+  measure isa Bool || throw(ArgumentError("measure must be true or false, got $(repr(measure))"))
   k = fold_nodes(P, k)
   dims = g.dims; Nd = N[dims]; J = size(k, 2)
   kernels = select_kernels(window, W, σ, g.reltol, error_size(P, Nd), J, T; Ncost=Nd, fft,
                            n=measure ? MEASURE_CANDIDATES : 1, storage=g.storage)
   gridsize = check_gridsize(P, gridsize, Nd, kernels)
   NOut = out_size(N, dims, J)
-  build((kernel, acc)) = P{T,D,R}(N, input_size(P, N, dims), NOut, dims, to_storage(g.storage, k, T),
+  build((kernel, acc)) = P{T,D,R}(N, input_size(P, N, dims), NOut, dims, own_nodes(g.storage, k, T),
     kernel, acc, g, fft, tilesize, gridsize,
     make_engine(P, k, N, dims, kernel, T, fft, tilesize, gridsize, g.nthreads, g.storage)...)
   p = build(kernels[1])
@@ -191,8 +192,18 @@ end
 # The FFT backend of a plan. The tile size and the grid size are options of the CPU code; plans on
 # a device reject them instead of ignoring them. FFTL is the default everywhere; on a device the
 # array type's FFT (AbstractFFTs) is the alternative.
-function fft_option(storage, fft, tilesize, gridsize)
-  storage <: Array && return something(fft, FFTLBackend())
+function fft_option(storage, fft, tilesize, gridsize, ::Type{T}) where {T}
+  fft === nothing || fft isa AbstractFFTBackend || throw(ArgumentError(
+    "fft must be an FFT backend such as FFTLBackend() or FFTWBackend(), got $(repr(fft))"))
+  T === Float16 && throw(ArgumentError("eltype = Float16 is not supported, use Float32"))
+  tilesize === nothing || (tilesize isa Integer && tilesize >= 1) ||
+    throw(ArgumentError("tilesize must be a positive integer, got $(repr(tilesize))"))
+  if storage <: Array
+    fft = something(fft, FFTLBackend())
+    fft isa FFTLBackend && !(T <: Union{Float32,Float64}) && throw(ArgumentError(
+      "FFTL computes in Float32 and Float64; for eltype = $T use fft = FFTABackend() (needs `using FFTA`)"))
+    return fft
+  end
   tilesize === nothing && gridsize === nothing ||
     throw(ArgumentError("the options tilesize and gridsize are not supported with storage = $storage"))
   fft === nothing || fft isa Union{FFTLBackend,AbstractFFTsBackend} ||
@@ -226,6 +237,9 @@ device_core(storage, args...) = throw(ArgumentError(
 # precision T of the plan (devices may lack Float64).
 to_storage(::Type{S}, k) where {S} = k isa S ? k : S(Array(k))
 to_storage(::Type{S}, k, ::Type{T}) where {S,T} = S <: Array || k isa S ? k : S(Array{T}(k))
+# A plan keeps its own copy of the nodes: `nodes(p)` must keep showing the nodes the plan transforms
+# with, also after the caller changes the array it passed in.
+own_nodes(::Type{S}, k, ::Type{T}) where {S,T} = (c = to_storage(S, k, T); c === k ? copy(k) : c)
 
 AbstractNFFTs.size_in(p::FastPlan) = p.Nin
 AbstractNFFTs.size_out(p::FastPlan) = p.NOut
@@ -254,7 +268,7 @@ function AbstractNFFTs.nodes!(p::FastPlan{T}, k::AbstractMatrix) where {T}
   k = fold_nodes(typeof(p), k)
   p.strategy, p.core = make_engine(typeof(p), k, p.N, p.dims, p.kernel, T, p.fft, p.tilesize, p.gridsize,
                                                    p.options.nthreads, p.options.storage)
-  p.k = to_storage(p.options.storage, k, T)
+  p.k = own_nodes(p.options.storage, k, T)
   p.NOut = out_size(p.N, p.dims, size(k, 2))
   p
 end
@@ -293,8 +307,13 @@ for A in (:(Adjoint{Complex{T},<:NFFTPlan{T}}), :(Adjoint{Complex{T},<:RNFFTPlan
 end
 
 # The core argument makes these the function barrier into code specialised on the kernel.
-transform!(::Val{:single}, p, c, fHat, f) = trafo_core!(vec(fHat), c, f)
-transform_adjoint!(::Val{:single}, p, c, f, fHat) = adjoint_core!(f, c, vec(fHat))
+transform!(::Val{:single}, p, c, fHat, f) = trafo_core!(vec(fHat), c, core_input(c, f))
+transform_adjoint!(::Val{:single}, p, c, f, fHat) = adjoint_core!(core_input(c, f), c, vec(fHat))
+
+# Without batch dimensions the input may still have size-1 dimensions around dims, e.g. (1, N) with
+# dims = 2. The RNFFT core halves the first dimension of its input, so it gets the slice shape.
+core_input(c, f) = f
+core_input(c::RNFFTCore, f) = reshape(f, slice_size(c))
 
 # Batch dimensions before and after `dims`: the arrays are viewed as (L1, slice..., L3) and
 # (L1, J, L3); `slice_size(c)` is the input size of one transform of the core.

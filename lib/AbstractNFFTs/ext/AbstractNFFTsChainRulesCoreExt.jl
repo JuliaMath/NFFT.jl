@@ -27,36 +27,64 @@ for X in (AbstractArray, AbstractVecOrMat{<:Union{Real,Complex}})
   end
 end
 
+# Planning only looks at the nodes and sizes; a plan made inside a differentiated function is a
+# constant of the computation.
+for planfunc in (:plan_nfft, :plan_nfct, :plan_nfst, :plan_rnfft, :plan_nnfft)
+  @eval ChainRulesCore.@non_differentiable $(planfunc)(::Any...)
+end
+
 ##################
 # NFFT, NFCT, NFST
 ##################
+# The rules differentiate with respect to the data only; the nodes get no tangent.
+# `b...` is empty or the backend.
 for (op, trans) in zip([:nfft, :nfct, :nfst], [:adjoint, :transpose, :transpose])
 
   func_trans = Symbol("$(op)_$(trans)")
-  pbfunc = Symbol("$(op)_pullback")
-  pbfunc_trans = Symbol("$(op)_$(trans)_pullback")
   @eval begin
 
     # direct transform
     function ChainRulesCore.frule((_, _, Δx), ::typeof($(op)), k::AbstractArray, x::AbstractArray; kwargs...)
       return $(op)(k, x; kwargs...), $(op)(k, Δx; kwargs...)
     end
+    function ChainRulesCore.frule((_, _, _, Δx), ::typeof($(op)), b::AbstractNFFTBackend, k::AbstractArray,
+                                  x::AbstractArray; kwargs...)
+      return $(op)(b, k, x; kwargs...), $(op)(b, k, Δx; kwargs...)
+    end
     function ChainRulesCore.rrule(::typeof($(op)), k::AbstractArray, x::AbstractArray; kwargs...)
       y = $(op)(k, x; kwargs...)
       project_x = ChainRulesCore.ProjectTo(x)
-      $(pbfunc)(ȳ) = (NT(), NT(), project_x($(func_trans)(k, size(x), ChainRulesCore.unthunk(ȳ); kwargs...)))
-      return y, $(pbfunc)
+      pullback(ȳ) = (NT(), NT(), project_x($(func_trans)(k, size(x), ChainRulesCore.unthunk(ȳ); kwargs...)))
+      return y, pullback
+    end
+    function ChainRulesCore.rrule(::typeof($(op)), b::AbstractNFFTBackend, k::AbstractArray, x::AbstractArray;
+                                  kwargs...)
+      y = $(op)(b, k, x; kwargs...)
+      project_x = ChainRulesCore.ProjectTo(x)
+      pullback(ȳ) = (NT(), NT(), NT(), project_x($(func_trans)(b, k, size(x), ChainRulesCore.unthunk(ȳ); kwargs...)))
+      return y, pullback
     end
 
     # adjoint / transposed transform
     function ChainRulesCore.frule((_, _, _, Δx), ::typeof($(func_trans)), k::AbstractArray, N, x::AbstractArray; kwargs...)
       return $(func_trans)(k, N, x; kwargs...), $(func_trans)(k, N, Δx; kwargs...)
     end
+    function ChainRulesCore.frule((_, _, _, _, Δx), ::typeof($(func_trans)), b::AbstractNFFTBackend, k::AbstractArray, N,
+                                  x::AbstractArray; kwargs...)
+      return $(func_trans)(b, k, N, x; kwargs...), $(func_trans)(b, k, N, Δx; kwargs...)
+    end
     function ChainRulesCore.rrule(::typeof($(func_trans)), k::AbstractArray, N, x::AbstractArray; kwargs...)
       y = $(func_trans)(k, N, x; kwargs...)
       project_x = ChainRulesCore.ProjectTo(x)
-      $(pbfunc_trans)(ȳ) = (NT(), NT(), NT(), project_x($(op)(k, ChainRulesCore.unthunk(ȳ); kwargs...)))
-      return y, $(pbfunc_trans)
+      pullback(ȳ) = (NT(), NT(), NT(), project_x($(op)(k, ChainRulesCore.unthunk(ȳ); kwargs...)))
+      return y, pullback
+    end
+    function ChainRulesCore.rrule(::typeof($(func_trans)), b::AbstractNFFTBackend, k::AbstractArray, N,
+                                  x::AbstractArray; kwargs...)
+      y = $(func_trans)(b, k, N, x; kwargs...)
+      project_x = ChainRulesCore.ProjectTo(x)
+      pullback(ȳ) = (NT(), NT(), NT(), NT(), project_x($(op)(b, k, ChainRulesCore.unthunk(ȳ); kwargs...)))
+      return y, pullback
     end
 
   end

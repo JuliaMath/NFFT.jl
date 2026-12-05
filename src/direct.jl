@@ -63,7 +63,12 @@ AbstractNFFTs.size_out(p::DirectPlan) = (p.J,)
 AbstractNFFTs.size_in(p::NNDFTPlan) = (p.N,)
 AbstractNFFTs.size_out(p::NNDFTPlan) = (p.J,)
 AbstractNFFTs.nodes(p::Union{DirectPlan,NNDFTPlan}) = p.k
-AbstractNFFTs.accuracy(p::Union{DirectPlan,NNDFTPlan}) = 0.0
+# Rounding of the result to T, and of the phase k·n in the wide type: its relative error eps
+# becomes an absolute error eps·|k·n| ≤ eps·ΣN of the phase (|2k·n| ≤ ΣN for the NDCT/NDST).
+AbstractNFFTs.accuracy(p::Union{NDFTPlan{T},NDCTPlan{T},NDSTPlan{T}}) where {T} = Float64(eps(T)) + Float64(eps(wide(T))) * sum(p.N)
+AbstractNFFTs.accuracy(p::NNDFTPlan{T}) where {T} =
+  Float64(eps(T)) + 2 * Float64(eps(wide(T))) * phase_bound(p.k) * phase_bound(p.y)
+phase_bound(x) = maximum(j -> sum(abs, view(x, :, j)), axes(x, 2); init=zero(eltype(x)))
 
 # Matrix entry for node j and input index I (a CartesianIndex, or a source index for the NNDFT).
 entry(p::NDFTPlan{T,D}, j, I) where {T,D} =

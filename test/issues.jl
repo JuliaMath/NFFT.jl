@@ -48,5 +48,31 @@
     pb = plan_nfft(k, (16, 16, 3); dims = 1:2)
     @test adjoint(pb) * randn(50, 3) |> size == (16, 16, 3)
   end
-end
 
+  # A plan keeps its own copy of the nodes: changing the caller's array afterwards changes
+  # neither the transform nor nodes(p).
+  @testset "nodes are copied" begin
+    k = rand(2, 40) .- 0.5; k0 = copy(k)
+    p = plan_nfft(k, (12, 10)); q = plan_nnfft(k, k ./ 4)
+    k .= 0
+    @test nodes(p) == k0 && nodes(q) == k0
+    @test p * ones(ComplexF64, 12, 10) ≈ plan_nfft(k0, (12, 10)) * ones(ComplexF64, 12, 10)
+    r = plan_nfct(abs.(k0) ./ 2, (8, 8)); kr = copy(nodes(r))
+    nodes!(r, kr); kr .= 0
+    @test nodes(r) == abs.(k0) ./ 2
+  end
+
+  # The direct plans sum in double precision but round the phase k·n, so their predicted error is
+  # positive and grows with N.
+  @testset "accuracy of the direct plans" begin
+    setprecision(BigFloat, 128) do
+      for T in (Float32, Float64)
+        k = rand(T, 1, 20) .- T(0.5); f = randn(Complex{T}, 1024)
+        p = NDFTPlan(k, 1024)
+        ref = [sum(big(f[n]) * cispi(-2 * big(k[j]) * (n - 1 - 512)) for n in 1:1024) for j in 1:20]
+        @test 0 < Float64(norm(p * f - ref) / norm(ref)) <= accuracy(p)
+        @test accuracy(NNDFTPlan(k, 2 .* k)) > 0
+      end
+    end
+  end
+end
