@@ -211,7 +211,8 @@ Two internal tools (not part of the API, for measurements only) take the impleme
   (sorting the nodes at plan time, zeroing, correction, FFT, halo, resampling) in `NFFT.STAGE_TIMES`.
 - **Ablation switches.** `NFFT.ablate!(; switches...)` replaces one technique of the default by the
   alternative another library uses, at the same window, ``W``, ``\sigma`` and grid, for plans
-  created afterwards (single NFFT plans, `FFTWBackend`); `NFFT.ablate!()` restores the default.
+  created afterwards (single NFFT plans; the `fft` variants need `FFTWBackend`, the other switches
+  work with every CPU backend); `NFFT.ablate!()` restores the default.
   Such a plan runs its own copies of the resampling loops, so the default path is untouched. The
   switches: `fft` (one multidimensional FFTW plan, unpruned passes, or the pruned boxes with FFTW's
   threads), `interp` (always copy the tile, or always read the grid), `halo = false` (no halo; the
@@ -220,8 +221,10 @@ Two internal tools (not part of the API, for measurements only) take the impleme
   lock, a `ReentrantLock`, or atomic additions instead of the tile locks), `window` (a Horner chain
   per piece instead of the even/odd evaluation), `coords` (node coordinates read through the
   sorting permutation instead of a sorted copy), `rowdot2`, `prefetch`, `slide` (no sliding buffer
-  in 3D), `schedule` (contiguous chunks of tiles instead of a shared counter) and `bufs` (one buffer
-  per tile instead of per task). The list with the details is in `src/ablation.jl`.
+  in 3D), `schedule` (contiguous chunks of tiles instead of a shared counter), `bufs` (one buffer
+  per tile instead of per task) and `stagetasks = :all` (every stage of a small transform on all
+  threads instead of the number `stage_tasks` estimates). The list with the details is in
+  `src/ablation.jl`.
 
 The benchmark suite (`benchmark/README.md`) uses them with other libraries' parameters: the suite
 `decomposition` runs NFFT.jl with the window, ``W`` and grid that FINUFFT, ducc, NonuniformFFTs.jl,

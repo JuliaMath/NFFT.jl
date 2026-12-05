@@ -1,6 +1,6 @@
 # Internal ablation switches (src/ablation.jl): each gives the default result up to rounding, with
-# nodes on the periodic seam and several tasks sharing the flushes. The switches replace the
-# techniques of the FFTW core: the plans are made with the FFTW backend.
+# nodes on the periodic seam and several tasks sharing the flushes. The plans are made with the
+# FFTW backend, which the `fft` variants need; the other switches also run on FFTL (below).
 using FFTW
 
 @testset "Ablation switches" begin
@@ -43,7 +43,38 @@ using FFTW
       @test adjoint(q) * v ≈ a rtol = (nthreads == 1 ? 1e-15 : 1e-13)
     end
   end
+  # FFTL: the switches other than fft, and stagetasks on the default core
+  N = (100, 80); D = 2; J = 2000
+  k = rand(rng, D, J) .- 0.5
+  f = randn(rng, ComplexF64, N); v = randn(rng, ComplexF64, J)
+  p = plan_nfft(k, N; nthreads=3)
+  r, a = p * f, adjoint(p) * v
+  for sw in [(halo=false, flush=:atomic), (window=:fullhorner, coords=:permutation), (schedule=:chunks, bufs=:pertile)]
+    try
+      NFFT.ablate!(; sw...)
+      q = plan_nfft(k, N; nthreads=3)
+      @test q.core isa NFFT.AblatedCore && q.core.core.fft isa FFTLBackend
+      @test q * f ≈ r rtol = 1e-13
+      @test adjoint(q) * v ≈ a rtol = 1e-13
+    finally
+      NFFT.ablate!()
+    end
+  end
+  try
+    NFFT.ablate!(fft=:full)
+    @test_throws ArgumentError plan_nfft(k, N)
+    NFFT.ablate!(stagetasks=:all)
+    q = plan_nfft(k, N; nthreads=3)
+    @test q.core isa NFFT.NFFTCore && all(==(3), values(q.core.nt))
+    @test q * f ≈ r rtol = 1e-13
+    @test adjoint(q) * v ≈ a rtol = 1e-13
+  finally
+    NFFT.ablate!()
+  end
+  @test any(<(3), values(plan_nfft(k, N; nthreads=3).core.nt))
+
   @test_throws ArgumentError NFFT.ablate!(fft=:other)
+  @test_throws ArgumentError NFFT.ablate!(stagetasks=:some)
   @test_throws ArgumentError NFFT.ablate!(interp=:global, halo=false)
   @test_throws ArgumentError NFFT.ablate!(schedule=:static)
   @test_throws ArgumentError NFFT.ablate!(wrap=:index)

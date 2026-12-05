@@ -1,9 +1,10 @@
 # Ablation switches of the CPU NFFT core, for measurements only (not API). Each replaces one
 # technique of the default by the alternative another library uses, at the same window, W, σ and
 # grid. `ablate!(; kwargs...)` sets them for plans created afterwards (single NFFT plans without
-# batch dimensions, `FFTWBackend`); `ablate!()` restores the default. A plan created with a switch
-# set holds an `AblatedCore`, which runs its own copies of the resampling loops (below), so the
-# default core and its transforms are untouched.
+# batch dimensions; the `fft` variants other than `:passes` need `FFTWBackend`, the other switches
+# work with every CPU backend); `ablate!()` restores the default. A plan created with a switch other
+# than `stagetasks` set holds an `AblatedCore`, which runs its own copies of the resampling loops
+# (below), so the default core and its transforms are untouched.
 #
 # * `fft`: `:passes` (default: pruned per-dimension passes, threaded by NFFT.jl), `:full` (one
 #   multidimensional FFTW plan of the whole grid with FFTW's threads), `:unpruned` (per-dimension
@@ -32,9 +33,11 @@
 #   `:chunks` (the tiles with dimension 1 fastest, split into one contiguous chunk per task)
 # * `bufs`: `:pertask` (default: one private buffer per task), `:pertile` (one buffer per tile,
 #   allocated with the plan)
+# * `stagetasks`: `:limited` (default: small transforms run each stage on fewer tasks, see
+#   `stage_tasks`), `:all` (every stage on all threads); changes the default core, no AblatedCore
 const ABLATION_DEFAULT = (fft=:passes, interp=:auto, halo=true, wrap=:copy, flush=:tilelocks, window=:evenodd,
                           coords=:sorted, rowdot2=true, prefetch=true, slide=true, schedule=:dynamic,
-                          bufs=:pertask)
+                          bufs=:pertask, stagetasks=:limited)
 const ABLATION = Ref(ABLATION_DEFAULT)
 
 function ablate!(; kwargs...)
@@ -47,6 +50,7 @@ function ablate!(; kwargs...)
   a.coords in (:sorted, :permutation) || throw(ArgumentError("coords = $(a.coords)"))
   a.schedule in (:dynamic, :chunks) || throw(ArgumentError("schedule = $(a.schedule)"))
   a.bufs in (:pertask, :pertile) || throw(ArgumentError("bufs = $(a.bufs)"))
+  a.stagetasks in (:limited, :all) || throw(ArgumentError("stagetasks = $(a.stagetasks)"))
   all(s -> s isa Bool, (a.halo, a.rowdot2, a.prefetch, a.slide)) ||
     throw(ArgumentError("halo, rowdot2, prefetch and slide are Bool"))
   a.interp === :global && !a.halo && throw(ArgumentError("interp = :global needs the halo"))
@@ -67,8 +71,12 @@ struct AblatedCore{C<:NFFTCore,S<:NamedTuple,K,X,B}
   lock::ReentrantLock
 end
 
+# Whether the switches need an AblatedCore (`stagetasks` acts in `stage_tasks` on the default core).
+needs_ablated_core(a) = merge(a, (stagetasks=:limited,)) !== ABLATION_DEFAULT
+
 function ablated_core(c::NFFTCore{D,KS,T}, k, a=ABLATION[]) where {D,KS,T}
-  c.fft isa FFTWBackend || throw(ArgumentError("the ablation switches need FFTWBackend"))
+  a.fft === :passes || c.fft isa FFTWBackend ||
+    throw(ArgumentError("the ablation switch fft = $(a.fft) needs FFTWBackend"))
   if a.fft !== :passes
     g = interior(c.gp, halo(c.W), c.Ñ)
     c = NFFTCore(c.N, c.Ñ, c.W, c.B, c.kernel, c.invphi, c.binned, c.gp, c.zruns,

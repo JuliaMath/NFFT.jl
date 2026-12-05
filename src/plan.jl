@@ -10,6 +10,7 @@ const StageTasks = NamedTuple{(:zero, :correction, :fft, :halo, :resampling),NTu
 const TASK_WORK = 10e3    # ns
 const SMALL_WORK = 300e3  # ns
 function stage_tasks(N::NTuple{D,Int}, Ñ, W, J, gpsize, nthreads) where {D}
+  ABLATION[].stagetasks === :all && return StageTasks(ntuple(_ -> nthreads, 5))
   M = prod(Ñ)
   w = (0.1 * prod(gpsize), (D == 3 ? 1.8 : 0.9) * prod(N), 0.3 * M * log2(M), 0.8 * (prod(gpsize) - M),
        (D == 1 ? 1.3 : D == 2 ? 0.45 : 0.3) * J * W^D)
@@ -152,7 +153,7 @@ function make_core(::Type{<:NFFTPlan}, k, Nd, kernel::KernelEntry, ::Type{T}, ff
   φ = window_function(kernel)
   storage <: Array || return device_core(storage, k, Nd, Ñ, kernel.W, φ, T, nthreads, L1, L3, fft)
   c = NFFTCore(k, Nd, Ñ, kernel.W, φ, T, fft, tilesize, nthreads)
-  ABLATION[] === ABLATION_DEFAULT ? c : ablated_core(c, k)
+  needs_ablated_core(ABLATION[]) ? ablated_core(c, k) : c
 end
 
 slice_size(c::NFFTCore) = c.N
