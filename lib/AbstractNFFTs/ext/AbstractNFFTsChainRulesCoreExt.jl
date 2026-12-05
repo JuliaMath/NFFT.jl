@@ -8,23 +8,17 @@ const NT = ChainRulesCore.NoTangent
 ###############
 # mul-interface
 ###############
-const WrappedPlan = AbstractNFFTs.WrappedPlan
+const PlanLike = Union{AbstractFTPlan,AbstractNFFTs.AdjointPlan}
 const pullback_plan = AbstractNFFTs.pullback_plan
 
-# Adjoint and Transpose are AbstractMatrix: the second signature is more specific than the
-# matrix-times-vector rule of ChainRules.
-for X in (AbstractArray, AbstractVecOrMat{<:Union{Real,Complex}})
-  @eval begin
-    function ChainRulesCore.frule((_, _, Δx), ::typeof(*), plan::Union{AbstractFTPlan,WrappedPlan}, x::$X)
-      return plan * x, plan * Δx
-    end
-    function ChainRulesCore.rrule(::typeof(*), plan::Union{AbstractFTPlan,WrappedPlan}, x::$X)
-      y = plan * x
-      project_x = ChainRulesCore.ProjectTo(x)
-      mul_pullback(ȳ) = (NT(), NT(), project_x(pullback_plan(plan) * ChainRulesCore.unthunk(ȳ)))
-      return y, mul_pullback
-    end
-  end
+function ChainRulesCore.frule((_, _, Δx), ::typeof(*), plan::PlanLike, x::AbstractArray)
+  return plan * x, plan * Δx
+end
+function ChainRulesCore.rrule(::typeof(*), plan::PlanLike, x::AbstractArray)
+  y = plan * x
+  project_x = ChainRulesCore.ProjectTo(x)
+  mul_pullback(ȳ) = (NT(), NT(), project_x(pullback_plan(plan) * ChainRulesCore.unthunk(ȳ)))
+  return y, mul_pullback
 end
 
 # Planning only looks at the nodes and sizes; a plan made inside a differentiated function is a

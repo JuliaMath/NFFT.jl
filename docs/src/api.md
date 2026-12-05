@@ -45,6 +45,7 @@ NNFFTPlan
 NFFTBackend
 NFFT.parameters
 accuracy
+AbstractNFFTs.AdjointPlan
 NFFT.calibrate_cost
 NFFT.set_cost_model!
 nodes
