@@ -19,8 +19,7 @@ function external_measure(prob, task)
   try
     case = write_case(joinpath(dir, "case.bin"), prob, task, task["tol"])
     out = joinpath(dir, "out.bin")
-    r = parse_kv(readchomp(setenv(`$PY $SCRIPT $PYLIB $case $out $(get(task, "budget", 0.1))`,
-                                  merge(ENV, Dict("OPENBLAS_NUM_THREADS" => "1")))))
+    r = run_external(`$PY $SCRIPT $PYLIB $case $out $(get(task, "budget", 0.1))`)
     r["fft_backend"] = PYLIB == "nfftjl" ? "FFTL (compiled into libnfftjl)" : "FFTW (in the finufft package)"
     merge!(r, external_errors(prob, read_outputs(out, prob)))
   finally

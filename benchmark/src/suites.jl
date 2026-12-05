@@ -176,9 +176,9 @@ const GPU_CALLS_PER_SYNC = 10
 # Nvidia GPU: NFFT.jl and NonuniformFFTs.jl on CUDA, data on the device; `--sizes big` for J = |N| ≈ 2^22
 const BIG_SIZES = Dict(1 => [2^22], 2 => [2048, 2048], 3 => [160, 160, 160])
 # cuFINUFFT runs with every combination of its GPU method and upsampling factor (`lib_opts`), so that
-# the evaluation takes the best one per case: methods 1 (nonuniform points driven, sorted) and 2
-# (shared memory, subproblems), 3 (output driven, from FINUFFT 2.6; skipped by older versions), σ = 2
-# and 1.25.
+# the evaluation takes the best one per case: methods 1 (nonuniform points driven, sorted), 2 (shared
+# memory, subproblems) and 3 (output driven; a direction that rejects a method runs the library's
+# default, see `lib_opts_used`), σ = 2 and 1.25.
 const CUFINUFFT_OPTS = ["gpu_method=$m;upsampfac=$s" for m in (1, 2, 3) for s in (2.0, 1.25)]
 lib_variants(lib) = lib == "cuFINUFFT" ? CUFINUFFT_OPTS : [nothing]
 @suite "cuda" "Nvidia GPU: NFFT.jl against NonuniformFFTs.jl and cuFINUFFT on CUDA, tolerance sweep, Float64 and Float32, D = 1…3" o -> [
@@ -272,7 +272,9 @@ const FLAG_LIBS = Dict("FINUFFT" => ["ESTIMATE", "MEASURE"], "FINUFFT 2.5" => ["
 # Ablation (paper #8): NFFT.jl's techniques replaced one at a time by another library's, and the
 # cumulative paths towards NFFT.jl 0.14 and FINUFFT, on the 8 cases of the decomposition (Probe 3),
 # Float64 1e-8, 1 and 8 threads; every NFFT.jl row with its stage times. `variant` names the
-# configuration: "single:<switch>" (NFFT.jl's own parameters), "<path>:base" (the parameters of the
+# configuration: "single:<switch>" (NFFT.jl's own parameters; "single:ablated=true" runs the copies
+# of the loops with every switch at its default, the control that must time like "single:default"),
+# "<path>:base" (the parameters of the
 # path's rule on FFTL), "<path>:<steps>" (the steps of the path that are on, by number: forward 1,
 # 1+2, …; reverse from the last step) and the original library at its rule ("<path>:original").
 # The FFT is a step of its own: FFTL → FFTW's per-dimension passes, then FFTW's whole-grid plan.
@@ -281,7 +283,7 @@ const ABL_CASES = [([2^16], 1.0), ([2^20], 0.1), ([256, 256], 1.0), ([256, 256],
 const ABL_SINGLES = [("default", nothing, nothing), ("fft=FFTW", "FFTW", nothing),
                      ("fft=FFTW;fft=full", "FFTW", "fft=full"), ("fft=FFTW;fft=unpruned", "FFTW", "fft=unpruned"),
                      ("fft=FFTW;fft=pruned_fftw", "FFTW", "fft=pruned_fftw"),
-                     [(s, nothing, s) for s in ["interp=global", "interp=buffer", "halo=false", "halo=false;wrap=index",
+                     [(s, nothing, s) for s in ["ablated=true", "interp=global", "interp=buffer", "halo=false", "halo=false;wrap=index",
                                                 "flush=globallock", "flush=reentrant", "flush=atomic", "window=fullhorner",
                                                 "coords=permutation", "rowdot2=false", "prefetch=false", "slide=false",
                                                 "schedule=chunks", "bufs=pertile", "stagetasks=all"]]...]

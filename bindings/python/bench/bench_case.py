@@ -95,7 +95,7 @@ def main(case, outfile, budget):
     with open(outfile, "wb") as io:
         outT.tofile(io)
         outA.tofile(io)
-    print(f"lib_threads={nt} t_init={t_init} t_first_plan={t_first_plan} t_first_trafo={t_first_trafo} "
+    print(f"plan_threads={nt} t_init={t_init} t_first_plan={t_first_plan} t_first_trafo={t_first_trafo} "
           f"t_first_adj={t_first_adj} t_plan={t_plan} t_trafo={tt} t_trafo_med={ttm} t_adj={ta} "
           f"t_adj_med={tam} tol_used={tol_used}")
 

@@ -146,31 +146,13 @@ function params(p)
   merge!(r, plan_info(p))
 end
 
-# Stage times of the CPU core (NFFT.TIME_STAGES): for trafo and adjoint the minimum of each stage
-# over the calls of `budget` seconds, as st_<dir>_<stage> (s). A stage that a transform does not run
-# is left out; batch plans record their last slice.
-function stages(p, prob, budget)
-  isdefined(NFFT, :TIME_STAGES) || return Dict{String,Any}()
-  x, y = natural(prob); outT = similar(y); outA = similar(x)
-  r = Dict{String,Any}()
-  NFFT.TIME_STAGES[] = true
-  try
-    for (dir, f) in (("trafo", () -> trafo!(p, outT, x)), ("adj", () -> adjoint!(p, outA, y)))
-      fill!(NFFT.STAGE_TIMES, NaN)
-      f()
-      s = fill(Inf, length(NFFT.STAGES)); t0 = time(); n = 0
-      while n < 3 || (time() - t0 < budget && n < 1000)
-        f(); s .= min.(s, NFFT.STAGE_TIMES); n += 1
-      end
-      for (i, st) in enumerate(NFFT.STAGES)
-        st === :sort || isnan(s[i]) || (r["st_$(dir)_$(st)"] = s[i])
-      end
-    end
-  finally
-    NFFT.TIME_STAGES[] = false
-  end
-  r
-end
+# Stage times of the CPU core (NFFT.TIME_STAGES) for the worker, which times the stages in the same
+# calls as the transform and keeps those of the fastest call: `stages_on!(on)` switches the timers,
+# `stages_of(dir)` returns the stages of the last call as st_<dir>_<stage> (s), without the stages
+# that it did not run. Batch plans record their last slice, NNFFT plans the inner NFFT.
+stages_on!(on) = isdefined(NFFT, :TIME_STAGES) && (NFFT.TIME_STAGES[] = on; fill!(NFFT.STAGE_TIMES, NaN); true)
+stages_of(dir) = Dict{String,Any}("st_$(dir)_$(st)" => NFFT.STAGE_TIMES[i] for (i, st) in enumerate(NFFT.STAGES)
+                                  if st !== :sort && !isnan(NFFT.STAGE_TIMES[i]))
 
 libinfo() = Dict{String,Any}("version" => "NFFT.jl $(pkgversion(NFFT))", "library" => dirname(dirname(pathof(NFFT))),
                              "build" => "Julia $(VERSION)")

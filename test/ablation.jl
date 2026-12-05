@@ -9,7 +9,7 @@ using FFTW
               (flush=:globallock,), (flush=:atomic,), (halo=false, flush=:atomic), (flush=:reentrant,),
               (halo=false, flush=:reentrant), (halo=false, wrap=:index), (halo=false, wrap=:index, flush=:reentrant),
               (window=:fullhorner,), (coords=:permutation,), (rowdot2=false,),
-              (prefetch=false,), (slide=false,), (schedule=:chunks,), (bufs=:pertile,),
+              (prefetch=false,), (ablated=true,), (slide=false,), (schedule=:chunks,), (bufs=:pertile,),
               (schedule=:chunks, bufs=:pertile), (interp=:global, window=:fullhorner, coords=:permutation),
               (fft=:full, flush=:reentrant, halo=false, window=:fullhorner, coords=:permutation, rowdot2=false,
                prefetch=false, slide=false, schedule=:chunks, bufs=:pertile),
@@ -75,6 +75,7 @@ using FFTW
 
   @test_throws ArgumentError NFFT.ablate!(fft=:other)
   @test_throws ArgumentError NFFT.ablate!(stagetasks=:some)
+  @test_throws ArgumentError NFFT.ablate!(ablated=:yes)
   @test_throws ArgumentError NFFT.ablate!(interp=:global, halo=false)
   @test_throws ArgumentError NFFT.ablate!(schedule=:static)
   @test_throws ArgumentError NFFT.ablate!(wrap=:index)

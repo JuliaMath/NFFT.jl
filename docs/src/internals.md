@@ -223,7 +223,8 @@ Two internal tools (not part of the API, for measurements only) take the impleme
   sorting permutation instead of a sorted copy), `rowdot2`, `prefetch`, `slide` (no sliding buffer
   in 3D), `schedule` (contiguous chunks of tiles instead of a shared counter), `bufs` (one buffer
   per tile instead of per task) and `stagetasks = :all` (every stage of a small transform on all
-  threads instead of the number `stage_tasks` estimates). The list with the details is in
+  threads instead of the number `stage_tasks` estimates); `ablated = true` makes the copies of the
+  loops run with every switch at its default, the control. The list with the details is in
   `src/ablation.jl`.
 
 The benchmark suite (`benchmark/README.md`) uses them with other libraries' parameters: the suite

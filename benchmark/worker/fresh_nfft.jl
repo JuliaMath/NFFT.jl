@@ -48,8 +48,17 @@ function main(case, outfile, budget)
   ta, tam = timeit(() -> mul!(outA, back(p), v))
   mul!(outT, p, x); mul!(outA, back(p), v)
   open(io -> (write(io, outT); write(io, outA)), outfile, "w")
-  println("lib_threads=$(Threads.nthreads()) t_init=$t_init t_first_plan=$t_first_plan t_first_trafo=$t_first_trafo ",
-          "t_first_adj=$t_first_adj t_plan=$t_plan t_trafo=$tt t_trafo_med=$ttm t_adj=$ta t_adj_med=$tam")
+  info = if kind == 4
+    "W=$(p.outer.W) sigma=$(p.outer.σ) grid=$(join(p.n, "x")) strategy=single"
+  else
+    # the grid as libnfftjl reports it (NFCT/NFST: the virtual periodic grid)
+    q = NFFT.parameters(p)
+    g = NFFT.grid_size(q.σ, kind in (2, 3) ? NFFT.virtual_size(kind == 2 ? :cos : :sin, N) : N, q.W)
+    "W=$(q.W) sigma=$(q.σ) grid=$(join(g, "x")) strategy=$(p.strategy)"
+  end
+  println("runtime_threads=$(Threads.nthreads()) plan_threads=$nt t_init=$t_init t_first_plan=$t_first_plan ",
+          "t_first_trafo=$t_first_trafo t_first_adj=$t_first_adj t_plan=$t_plan t_trafo=$tt t_trafo_med=$ttm ",
+          "t_adj=$ta t_adj_med=$tam $info")
 end
 
 main(ARGS[1], ARGS[2], parse(Float64, ARGS[3]))

@@ -43,8 +43,8 @@ const COLUMNS = ["suite", "lib", "transform", "D", "N", "J", "L", "nodes", "T", 
                  "rule", "rule_tol", "rule_window", "rule_W", "rule_W_adj", "rule_sigma", "rule_sigma_adj", "rule_beta", "rule_beta_adj",
                  "rule_grid", "rule_grid_adj", "rep_W", "rep_W_adj", "rep_sigma", "rep_sigma_adj", "rep_beta", "rep_beta_adj",
                  "rep_grid", "rep_grid_adj", "rule_dev", "grid_rounded",
-                 "variant", "ablate", "measure", "lib_opts", "fft_backend", "strategy", "calls_per_sync", "t_model",
-                 "lib_wrapper", "lib_build", "lib_threads", "t_init", "t_first_plan", "t_first_trafo", "t_first_adj",
+                 "variant", "ablate", "measure", "lib_opts", "lib_opts_used", "fft_backend", "strategy", "calls_per_sync", "t_model",
+                 "lib_wrapper", "lib_build", "plan_threads", "runtime_threads", "default_threads", "t_process", "t_init", "t_first_plan", "t_first_trafo", "t_first_adj",
                  ["st_$(d)_$(s)" for d in ("trafo", "adj") for s in ("zero", "correction", "fft", "halo", "resampling")]...,
                  "commit", "skipped", "error"]
 
@@ -89,7 +89,7 @@ function ref_lib(rev)
     NFFT = {path = "$src"}
     """)
   end
-  (env=env, adapter="nfft.jl")
+  (env=env, adapter="nfft.jl", sha=sha)
 end
 
 """
@@ -148,6 +148,8 @@ function run_group(lib, threads, tasks; io=stdout)
   ok = success(pipeline(cmd; stdout=io, stderr=stderr))
   res = isfile(rfile) ? TOML.parsefile(rfile)["result"] : Dict{String,Any}[]
   foreach(r -> r["commit"] = COMMIT[], res)
+  # NFFT.jl at a revision: the commit that ran
+  startswith(lib, "NFFT@") && foreach(r -> r["lib_version"] = string(get(r, "lib_version", ""), " at ", spec.sha), res)
   if !ok
     println(io, "   worker failed after $(length(res)) of $(length(tasks)) tasks")
     for t in tasks[length(res)+1:end]
@@ -175,13 +177,29 @@ function repo_commit()
   dirty ? sha * "+" : sha
 end
 # The commit of a run, taken when it starts, for the header and every row ("+": changes to tracked
-# files). `--final` refuses to start from a tree with changes.
+# files). `--final` refuses to start from a tree with changes, with files that git does not track
+# (and does not ignore) in the code that runs, or with a libnfftjl (or nfftjl wheel) built from
+# another commit.
 const COMMIT = Ref("")
-function start_run(; final=false)
+function start_run(; final=false, tasks=Dict{String,Any}[])
   COMMIT[] = repo_commit()
-  final && endswith(COMMIT[], "+") &&
-    error("--final needs a clean tree: commit or remove the changes to tracked files of $REPO")
+  final || return COMMIT[]
+  endswith(COMMIT[], "+") && error("--final needs a clean tree: commit or remove the changes to tracked files of $REPO")
+  untracked = readchomp(`git -C $REPO status --porcelain --untracked-files=all -- src lib benchmark libnfftjl bindings`)
+  isempty(untracked) || error("--final: files that git does not track:\n$untracked")
+  libs = Set(t["lib"] for t in tasks)
+  "libnfftjl" in libs && check_build(joinpath(REPO, "libnfftjl", "build", "buildinfo.txt"), "libnfftjl")
+  if "nfftjl Python" in libs && haskey(ENV, "NFFTJL_PYTHON")
+    dir = readchomp(`$(ENV["NFFTJL_PYTHON"]) -c "import os, nfftjl; print(os.path.dirname(nfftjl.__file__))"`)
+    check_build(joinpath(dir, "_lib", "buildinfo.txt"), "the nfftjl wheel")
+  end
   COMMIT[]
+end
+function check_build(info, what)
+  isfile(info) || error("--final: no $info; build $what at commit $(COMMIT[])")
+  m = match(r"^commit = (\S+)"m, read(info, String))
+  (m !== nothing && m[1] == COMMIT[]) ||
+    error("--final: $what was built at $(m === nothing ? "?" : m[1]), the run is at $(COMMIT[]); rebuild it")
 end
 
 csvcell(v::AbstractVector) = join(v, "x")

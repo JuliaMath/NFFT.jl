@@ -72,9 +72,9 @@ function main(args)
     println("libraries: ", join(sort(collect(keys(LIBS))), ", "), ", NFFT@<git revision>")
   elseif cmd == "run"
     suite = get(pos, 2, "quick")
-    Benchmarks.start_run(; final=get(o, :final, false))
     rounds = get(o, :rounds, [suite == "lite" ? 2 : 1])[1]
     tasks = Benchmarks.with_options(SUITES[suite](o), o)
+    Benchmarks.start_run(; final=get(o, :final, false), tasks)
     t = @elapsed res = rounds == 1 ? run_tasks(tasks) : Benchmarks.run_rounds(tasks, rounds)
     save(res, suite, args, o)
     println("time: ", round(t, digits=1), " s")

@@ -93,4 +93,11 @@ int nfftjlf_nnfft_adjoint(int64_t plan, const float complex *fhat, float complex
    others call concurrently (nfftjl_num_threads() will do). */
 int nfftjl_num_threads(void);
 
+/* The parameters of a plan as text, "W=… sigma=… grid=… strategy=… nthreads=… julia_threads=…"
+   (window width, oversampling, oversampled grid, batch strategy, threads of the plan and of the
+   library's runtime; the NNFFT also those of its inner NFFT), into buf (at most len bytes, zero
+   terminated, truncated); returns the length of the whole text, 0 for an unknown plan. For
+   benchmarks and debugging. */
+size_t nfftjl_plan_info(int64_t plan, char *buf, size_t len);
+
 #endif

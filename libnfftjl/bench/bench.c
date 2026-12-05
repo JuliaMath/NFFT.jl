@@ -13,7 +13,8 @@
    its Julia runtime (t_init), the first plan (t_first_plan), the first transform and adjoint
    (t_first_trafo, t_first_adj); then the plan time (minimum of 3 more plans) and the transform and
    adjoint (minimum and median of repeated calls within the budget, at least 3, at most 1000).
-   Prints the times as key=value pairs on one line and writes the outputs of the transform and the
+   Prints the times and the parameters of the plan (nfftjl_plan_info; for the NNFFT those of the
+   spreading) as key=value pairs on one line and writes the outputs of the transform and the
    adjoint to the output file. */
 #include <complex.h>
 #include <stdint.h>
@@ -169,6 +170,10 @@ int main(int argc, char **argv) {
   int64_t p = plan(&c);
   double t_first_plan = now() - t;
   if (p < 0) fail("plan");
+  char info[512];
+  nfftjl_plan_info(p, info, sizeof info);
+  char *inner = strstr(info, " inner:");
+  if (inner) *inner = 0;
   t = now();
   if (trafo(&c, p) != 0) fail("trafo");
   double t_first_trafo = now() - t;
@@ -195,8 +200,8 @@ int main(int argc, char **argv) {
   fwrite(c.out_adj, c.s_in, c.n_in, o);
   fclose(o);
   destroy(&c, p);
-  printf("lib_threads=%d t_init=%.9g t_first_plan=%.9g t_first_trafo=%.9g t_first_adj=%.9g t_plan=%.9g "
-         "t_trafo=%.9g t_trafo_med=%.9g t_adj=%.9g t_adj_med=%.9g\n",
-         nt, t_init, t_first_plan, t_first_trafo, t_first_adj, t_plan, tt, ttm, ta, tam);
+  printf("default_threads=%d t_init=%.9g t_first_plan=%.9g t_first_trafo=%.9g t_first_adj=%.9g t_plan=%.9g "
+         "t_trafo=%.9g t_trafo_med=%.9g t_adj=%.9g t_adj_med=%.9g %s\n",
+         nt, t_init, t_first_plan, t_first_trafo, t_first_adj, t_plan, tt, ttm, ta, tam, info);
   return 0;
 }

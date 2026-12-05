@@ -8,8 +8,10 @@ supports(task) = task["transform"] != "nfft" ? "only the complex NFFT is benchma
                  get(task, "L", 1) > 1 ? "batches not benchmarked" : nothing
 fft_flag(task) = get(task, "fft_flag", "MEASURE")
 
+const FFT_FLAG = Ref("")
 function plan(prob, tol)
   T = prob.T
+  FFT_FLAG[] = fft_flag(prob.task)
   m = (ceil(Int, log10(1 / tol)) + 1) ÷ 2
   p = NonuniformFFTs.PlanNUFFT(Complex{T}, prob.N; m=NonuniformFFTs.HalfSupport(m), fftshift=true,
                                fftw_flags=getfield(FFTW, Symbol(fft_flag(prob.task))))
@@ -19,7 +21,7 @@ end
 trafo!(p, out, x) = NonuniformFFTs.exec_type2!(out, p, x)
 adjoint!(p, out, y) = NonuniformFFTs.exec_type1!(out, p, y)
 params(p) = Dict{String,Any}("W" => 2NonuniformFFTs.Kernels.half_support(first(p.kernels)), "sigma" => Float64(p.σ),
-                             "fft_backend" => "FFTW.jl $(pkgversion(FFTW))",
+                             "fft_backend" => "FFTW.jl $(pkgversion(FFTW)) $(FFT_FLAG[])",
                              "grid" => collect(size(first(NonuniformFFTs.output_field(p.data)))))
 
 libinfo() = Dict{String,Any}("version" => "NonuniformFFTs.jl $(pkgversion(NonuniformFFTs))",

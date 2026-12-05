@@ -12,7 +12,7 @@ function external_measure(prob, task)
     case = write_case(joinpath(dir, "case.bin"), prob, task, task["tol"])
     out = joinpath(dir, "out.bin")
     julia = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) --threads=$(Threads.nthreads())`
-    r = parse_kv(readchomp(`$julia $PROG $case $out $(get(task, "budget", 0.1))`))
+    r = run_external(`$julia $PROG $case $out $(get(task, "budget", 0.1))`)
     r["fft_backend"] = "FFTL (default)"
     merge!(r, external_errors(prob, read_outputs(out, prob)))
   finally

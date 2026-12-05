@@ -70,32 +70,38 @@ const TOL_USED = Ref(NaN)
 const CFG = TOML.parsefile(ARGS[1])
 include(CFG["adapter"])
 
+# a GPU library: its adapter synchronises with the device
+const GPU = @isdefined(sync)
+
 # defaults of the adapter interface
 @isdefined(release!) || (release!(p) = nothing)
 @isdefined(params) || (params(p) = Dict{String,Any}())
-@isdefined(stages) || (stages(p, prob, budget) = Dict{String,Any}())
+@isdefined(stages_on!) || (stages_on!(on) = false)
 # GPU libraries: data moved to the device before the measurements, results back for the error, and
 # a synchronisation inside every timed call
 @isdefined(upload) || (upload(x) = x)
 @isdefined(tohost) || (tohost(x) = x)
 @isdefined(sync) || (sync() = nothing)
 
-# Calls per synchronisation, the task's `calls_per_sync` or BENCH_CALLS_PER_SYNC (default 1): every
-# sample times n calls and one synchronisation, divided by n: the throughput of a GPU instead of the
-# latency of one call, which on an M1 Max has a floor of ≈ 0.4 ms per synchronisation.
+# Calls per synchronisation on a GPU, the task's `calls_per_sync` or BENCH_CALLS_PER_SYNC (default 1):
+# every sample times n calls and one synchronisation, divided by n: the throughput of a GPU instead
+# of the latency of one call, which on an M1 Max has a floor of ≈ 0.4 ms per synchronisation. CPU
+# libraries time single calls.
 const CALLS_PER_SYNC = parse(Int, get(ENV, "BENCH_CALLS_PER_SYNC", "1"))
-calls_per_sync(task) = Int(get(task, "calls_per_sync", CALLS_PER_SYNC))
+calls_per_sync(task) = GPU ? Int(get(task, "calls_per_sync", CALLS_PER_SYNC)) : 1
 
 # Minimum and median wall time: one warm-up call, then repeated calls until `budget` seconds have
-# passed (at least 3, at most 1000).
-function timeit(f, budget, cps=1)
+# passed (at least 3, at most 1000). With `probe`, also what it returns after the fastest sample
+# (the stage times of that call).
+function timeit(f, budget, cps=1; probe=nothing)
   f(); sync()
-  ts = Float64[]
+  ts = Float64[]; best = nothing
   t0 = time()
   while length(ts) < 3 || (time() - t0 < budget && length(ts) < 1000)
     push!(ts, @elapsed((for _ in 1:cps; f(); end; sync())) / cps)
+    probe !== nothing && ts[end] <= minimum(ts) && (best = probe())
   end
-  minimum(ts), median(ts)
+  probe === nothing ? (minimum(ts), median(ts)) : (minimum(ts), median(ts), best)
 end
 
 problem_key(t) = (t["transform"], t["N"], t["J"], get(t, "L", 1), t["nodes"], t["T"], get(t, "seed", 1234))
@@ -129,16 +135,30 @@ function measure(prob::Problem, task)
   tol_used = isnan(TOL_USED[]) ? tol : TOL_USED[]
   outT = similar(y); outA = similar(x)
   cps = calls_per_sync(task)
-  t_trafo, t_trafo_med = timeit(() -> trafo!(p, outT, x), budget, cps)
-  t_adj, t_adj_med = timeit(() -> adjoint!(p, outA, y), budget, cps)
-  r = Dict{String,Any}("calls_per_sync" => cps,
+  # stage times from the same calls as the times, those of the fastest call
+  st = get(task, "stages", false) && stages_on!(true)
+  r = Dict{String,Any}()
+  local t_trafo, t_trafo_med, t_adj, t_adj_med
+  try
+    if st
+      t_trafo, t_trafo_med, s1 = timeit(() -> trafo!(p, outT, x), budget, cps; probe=() -> stages_of("trafo"))
+      stages_on!(true)
+      t_adj, t_adj_med, s2 = timeit(() -> adjoint!(p, outA, y), budget, cps; probe=() -> stages_of("adj"))
+      merge!(r, s1, s2)
+    else
+      t_trafo, t_trafo_med = timeit(() -> trafo!(p, outT, x), budget, cps)
+      t_adj, t_adj_med = timeit(() -> adjoint!(p, outA, y), budget, cps)
+    end
+  finally
+    st && stages_on!(false)
+  end
+  merge!(r, Dict{String,Any}("calls_per_sync" => cps,
     "err_trafo" => err_trafo(prob, tohost(outT)), "err_adj" => err_adjoint(prob, tohost(outA)),
     "tol_used" => tol_used, "t_plan" => t_plan, "t_trafo" => t_trafo, "t_adj" => t_adj,
     "t_trafo_med" => t_trafo_med, "t_adj_med" => t_adj_med,
-    "alloc_trafo" => @allocated(trafo!(p, outT, x)), "alloc_adj" => @allocated(adjoint!(p, outA, y)))
+    "alloc_trafo" => @allocated(trafo!(p, outT, x)), "alloc_adj" => @allocated(adjoint!(p, outA, y))))
   merge!(r, params(p))
   @isdefined(fft_flag) && (r["fft_flag"] = fft_flag(task))
-  get(task, "stages", false) && merge!(r, stages(p, prob, budget))
   release!(p)
   # the grid Ñ per dimension: from the plan, or what the library reports (outside the timing)
   need = !haskey(r, "rep_W") && (haskey(task, "rule") || !haskey(r, "grid"))
@@ -225,9 +245,18 @@ function read_outputs(path, prob)
     y, x
   end
 end
-# key=value pairs of a line, numbers parsed
-parse_kv(line) = Dict{String,Any}(String(a) => something(tryparse(Int, b), tryparse(Float64, b), String(b))
+# key=value pairs of a line, numbers parsed; a grid "a×b" as a vector
+parse_kv(line) = Dict{String,Any}(String(a) => a == "grid" ? parse.(Int, split(b, "x")) :
+                                               something(tryparse(Int, b), tryparse(Float64, b), String(b))
                                   for (a, b) in (split(s, "="; limit=2) for s in split(strip(line))))
+# Run a measuring program with the worker's thread count for a Julia runtime (also inside a
+# library), and the wall time of the whole process (t_process) next to what it reports.
+function run_external(cmd)
+  env = merge(ENV, Dict("JULIA_NUM_THREADS" => string(Threads.nthreads()), "OPENBLAS_NUM_THREADS" => "1"))
+  local out
+  t = @elapsed(out = readchomp(setenv(cmd, env)))
+  merge!(parse_kv(out), Dict{String,Any}("t_process" => t))
+end
 # errors of the outputs of an external measurement
 external_errors(prob, out) = Dict{String,Any}("err_trafo" => err_trafo(prob, out[1]), "err_adj" => err_adjoint(prob, out[2]))
 
