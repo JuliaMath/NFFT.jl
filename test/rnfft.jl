@@ -61,4 +61,16 @@
     y = p * f
     @test transpose(p) * y ≈ reduce(hcat, [transpose(q) * y[:, l] for l in 1:40])
   end
+
+  # dims after leading size-1 dimensions and no batch: the halved dimension is the first of dims
+  @testset "size-1 dimensions around dims" begin
+    for (N, dims) in (((1, 8), 2), ((1, 1, 8), 3), ((1, 8, 1), 2), ((1, 6, 8), 2:3), ((1, 7), 2))
+      k = rand(rng, length(dims), 13) .- 0.5
+      p = plan_rnfft(k, N; dims); q = plan_rnfft(k, N[dims])
+      h = randn(rng, ComplexF64, size_in(p)); y = randn(rng, size_out(p)...)
+      @test vec(p * h) ≈ vec(q * reshape(h, size_in(q)))
+      @test vec(adjoint(p) * y) ≈ vec(adjoint(q) * reshape(y, size_out(q)))
+    end
+  end
 end
+

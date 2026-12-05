@@ -48,7 +48,7 @@
     nodes!(q, k2)
     @test size(q) == (200, 100)
     @test relerr(q * f, NDCTPlan(k2, (100,)) * f) < 1e-5
-    @test nodes(q) === k2
+    @test nodes(q) == k2 && nodes(q) !== k2   # the plan keeps its own copy
     @test_throws ArgumentError plan_nfct(k .- 0.25, 100)
     @test_throws ArgumentError plan_nfst(k, 100; m = 4)
     @test_throws DimensionMismatch p * randn(rng, 99)

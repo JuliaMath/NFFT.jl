@@ -37,4 +37,20 @@ using Zygote: ChainRulesCore
       @test relerr(ChainRulesCore.frule((NT, NT, NT, Δv), op_t, k, N, v)[2], At * Δv) < 10tol
     end
   end
+
+  # a plan made inside the differentiated function, and the one-shot functions with a backend
+  @testset "planning inside, explicit backend" begin
+    k = rand(rng, 2, 60) .- 0.5; N = (8, 8)
+    x = randn(rng, ComplexF64, N); v = randn(rng, ComplexF64, 60)
+    A = NDFTPlan(k, N); g = 2 * (adjoint(A) * (A * x)); gt = 2 * (A * (adjoint(A) * v))
+    @test relerr(Zygote.gradient(z -> sum(abs2, plan_nfft(k, N) * z), x)[1], g) < 1e-7
+    @test relerr(Zygote.gradient(z -> sum(abs2, nfft(NFFT.backend(), k, z)), x)[1], g) < 1e-7
+    @test relerr(Zygote.gradient(z -> sum(abs2, nfft_adjoint(NFFT.backend(), k, N, z)), v)[1], gt) < 1e-7
+    kr = abs.(k) ./ 2; xr = real(x); B = NDCTPlan(kr, N)
+    @test relerr(Zygote.gradient(z -> sum(abs2, plan_nfct(kr, N) * z), xr)[1], 2 * (transpose(B) * (B * xr))) < 1e-7
+    @test relerr(Zygote.gradient(z -> sum(abs2, nfct(NFFT.backend(), kr, z)), xr)[1], 2 * (transpose(B) * (B * xr))) < 1e-7
+    Δx = randn(rng, ComplexF64, N)
+    @test relerr(ChainRulesCore.frule((NT, NT, NT, Δx), nfft, NFFT.backend(), k, x)[2], A * Δx) < 1e-7
+  end
 end
+

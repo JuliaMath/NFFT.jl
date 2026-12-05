@@ -91,7 +91,7 @@ NNFFTPlan(k::AbstractVecOrMat, y::AbstractVecOrMat, N::Dims...; kwargs...) = pla
 
 function NNFFTPlan(k::AbstractMatrix, y::AbstractMatrix, g::GenericOptions{T}; N=(size(y, 2),), window=:auto,
                    W=nothing, σ=nothing, fft=nothing) where {T}
-  fft_option(g.storage, fft, nothing, nothing)
+  fft_option(g.storage, fft, nothing, nothing, T)
   kc = Array{wide(T)}(k); yc = Array{wide(T)}(y)
   all(isfinite, kc) && all(isfinite, yc) || throw(ArgumentError("nodes must be finite"))
   nnfft_plan(Val(size(kc, 1)), k, y, kc, yc, g, N; window, W, σ, fft)
@@ -116,7 +116,8 @@ function nnfft_plan(::Val{D}, k, y, kc, yc, g::GenericOptions{T}, Nin::NTuple{M,
   # the inner NFFT has no batch dimensions: its core is all a transform needs
   engine = NNFFTCore(core, inner.core, store(pre), store(post), to_storage(S, zeros(Complex{T}, S <: Array ? map(zero, n) : n)),
                      to_storage(S, zeros(Complex{T}, N)), to_storage(S, zeros(Complex{T}, J)))
-  NNFFTPlan{T,D,M}(N, J, Nin, Base.setindex(Nin, J, dim), dim, to_storage(S, k, T), to_storage(S, y, T), S <: Array ? y : yc,
+  yo = own_nodes(S, y, T)
+  NNFFTPlan{T,D,M}(N, J, Nin, Base.setindex(Nin, J, dim), dim, own_nodes(S, k, T), yo, S <: Array ? yo : yc,
                    outer, inner.kernel, n, acc.outer + outer.amp * accuracy(inner), g, engine)
 end
 

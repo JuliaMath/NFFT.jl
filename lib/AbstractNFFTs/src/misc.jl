@@ -61,8 +61,10 @@ function generic_options(k::AbstractMatrix, N::Dims{D}; reltol::Union{Nothing,Re
     throw(ArgumentError("dims = $dims is not a contiguous range within 1:$D"))
   size(k, 1) == length(d) ||
     throw(ArgumentError("nodes have $(size(k, 1)) dimensions, the transform has $(length(d))"))
+  all(>(0), N) || throw(ArgumentError("the sizes N = $N must be positive"))
   nthreads >= 1 || throw(ArgumentError("nthreads must be at least 1"))
   T = eltype === nothing ? float(Base.eltype(k)) : eltype
+  T <: AbstractFloat || throw(ArgumentError("eltype must be a floating-point type, got $T"))
   reltol = reltol === nothing ? default_reltol(T) : reltol
   reltol > 0 || throw(ArgumentError("reltol must be positive"))
   S = storage === nothing ? storage_type(k) : storage
