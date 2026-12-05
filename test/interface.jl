@@ -1,7 +1,7 @@
 # The operator interface of AbstractNFFTs on the plans of NFFT.jl: sizes, adjoint and transpose,
 # copies, printing, and the active backend.
 using NFFT: AbstractNFFTs
-using NFFT.AbstractNFFTs: AbstractRealFTPlan
+using NFFT.AbstractNFFTs: AbstractRealFTPlan, AdjointPlan
 @testset "AbstractNFFTs interface" begin
   Random.seed!(3)
   N = (8, 6); J = 20
@@ -9,14 +9,24 @@ using NFFT.AbstractNFFTs: AbstractRealFTPlan
   kr = rand(2, J) ./ 2
   for p in (plan_nfft(k, N), plan_rnfft(k, N), plan_nnfft(k, rand(2, 7) .* 4), plan_nfct(kr, N), plan_nfst(kr, N))
     real = p isa AbstractRealFTPlan
-    q = real ? transpose(p) : adjoint(p)
+    q = adjoint(p)
+    @test q isa AdjointPlan && !(q isa AbstractArray) && parent(q) === p
+    @test adjoint(q) === p
+    if real
+      @test transpose(p) === q && transpose(q) === p
+    else
+      @test_throws MethodError transpose(p)
+    end
     @test size(p) == (prod(size_out(p)), prod(size_in(p)))
     @test size(q) == reverse(size(p))
-    @test length(p) == prod(size(p))
-    @test eltype(p) == (real ? Float64 : ComplexF64)
+    @test eltype(p) == eltype(q) == (real ? Float64 : ComplexF64)
     @test size_in(q) == size_out(p) && size_out(q) == size_in(p)
     c = copy(q)
-    @test typeof(c) == typeof(q) && c.parent !== p
+    @test typeof(c) == typeof(q) && parent(c) !== p
+    # an adjoint plan is an operator, not a matrix
+    @test_throws MethodError q[1, 1]
+    @test_throws MethodError Matrix(q)
+    @test_throws MethodError q \ randn(size_in(q))
     s = sprint(show, q); m = sprint(show, MIME("text/plain"), q)
     @test s == m && startswith(s, real ? "Transposed " : "Adjoint ") && endswith(s, sprint(show, p))
   end

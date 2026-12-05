@@ -6,6 +6,7 @@ using StaticArrays
 using Reexport
 
 @reexport using AbstractNFFTs
+using AbstractNFFTs: AdjointPlan
 
 export NFFTBackend, NFFTPlan, NFCTPlan, NFSTPlan, RNFFTPlan, NNFFTPlan, NDFTPlan, NDCTPlan, NDSTPlan, NNDFTPlan
 export AbstractWindow, KaiserBessel, ExpSemicircle, CustomWindow
