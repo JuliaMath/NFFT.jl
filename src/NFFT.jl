@@ -15,8 +15,8 @@ export AbstractFFTBackend, FFTWBackend, FFTABackend, FFTLBackend, AbstractFFTsBa
 """
     NFFTBackend()
 
-The AbstractNFFTs backend of NFFT.jl. Activated when the package is loaded; reactivate with
-`NFFT.activate!()`.
+The AbstractNFFTs backend of NFFT.jl. Activated when the package is loaded and no backend is
+active; activate it with `NFFT.activate!()`.
 """
 struct NFFTBackend <: AbstractNFFTBackend end
 activate!() = AbstractNFFTs.set_active_backend!(NFFTBackend())
@@ -42,7 +42,7 @@ include("direct.jl")
 include("precompile.jl")
 
 function __init__()
-  activate!()
+  ismissing(AbstractNFFTs.active_backend()) && activate!()
 end
 
 end

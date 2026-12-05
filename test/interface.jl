@@ -2,6 +2,8 @@
 # copies, printing, and the active backend.
 using NFFT: AbstractNFFTs
 using NFFT.AbstractNFFTs: AbstractRealFTPlan, AdjointPlan
+struct OtherBackend <: AbstractNFFTs.AbstractNFFTBackend end
+
 @testset "AbstractNFFTs interface" begin
   Random.seed!(3)
   N = (8, 6); J = 20
@@ -52,6 +54,25 @@ using NFFT.AbstractNFFTs: AbstractRealFTPlan, AdjointPlan
     @test_throws "No default backend" nfft_adjoint(k, N, randn(ComplexF64, J))
     AbstractNFFTs.set_active_backend!(NFFT)
     @test AbstractNFFTs.active_backend() isa NFFT.NFFTBackend
+  finally
+    AbstractNFFTs.set_active_backend!(b)
+  end
+
+  # every plan knows the backend that made it
+  for p in (plan_nfft(k, N), plan_rnfft(k, N), plan_nnfft(k, rand(2, 7) .* 4), plan_nfct(kr, N),
+            plan_nfst(kr, N), NDFTPlan(k, N), NDCTPlan(kr, N), NDSTPlan(kr, N), NNDFTPlan(k, k))
+    @test AbstractNFFTs.backend(p) === NFFTBackend()
+  end
+
+  # loading NFFT activates its backend only if none is active
+  try
+    AbstractNFFTs.set_active_backend!(missing)
+    NFFT.__init__()
+    @test AbstractNFFTs.active_backend() === NFFTBackend()
+    other = OtherBackend()
+    AbstractNFFTs.set_active_backend!(other)
+    NFFT.__init__()
+    @test AbstractNFFTs.active_backend() === other
   finally
     AbstractNFFTs.set_active_backend!(b)
   end
