@@ -390,7 +390,7 @@ clib_a(o) = [
 clib_b(o) = [task(; lib, N=SIZES[D], tol, threads, budget=opt(o, :budget, 0.1), suite="clib:b")
              for threads in opt(o, :threads, [default_threads()]) for D in opt(o, :dims, [1, 2, 3])
              for tol in opt(o, :tols, tolsweep("Float64"))
-             for lib in ["nfftjl Python", "FINUFFT Python native", "FINUFFT Python wheel"]]
+             for lib in opt(o, :libs, ["nfftjl Python", "FINUFFT Python native", "FINUFFT Python wheel"])]
 clib_c(o) = [merge(t, Dict("lib" => "NFFT fresh", "suite" => "clib:c")) for t in clib_a(o) if t["lib"] == "NFFT"]
 @suite "clib-a" "libnfftjl called from C against NFFT.jl in Julia (#21 a)" clib_a
 @suite "clib-b" "nfftjl from Python against FINUFFT's Python interface, native and wheel (#21 b)" clib_b

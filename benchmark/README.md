@@ -210,7 +210,7 @@ n^D lattice from −1/2 with spacing 1/n), the tolerance sweep of `pareto`, Floa
 ## Suites of the paper campaign
 
 ```
-julia benchmark/bench.jl run measure --final --rounds 3        # planner, measure = true, every σ (#3)
+julia benchmark/bench.jl run measure --final                   # planner, measure = true, every σ (#3), one round
 julia benchmark/bench.jl run ablation --final --rounds 3       # switches and paths, stage times (#8)
 julia benchmark/bench.jl run fftshare --final                  # stage times on the standard sizes (#9)
 julia benchmark/bench.jl run gpufft --final                    # FFT alone, Metal (#12a)
