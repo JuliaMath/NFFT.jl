@@ -15,11 +15,22 @@ const nfft_backend = ScopedValue(BackendReference(missing))
     set_active_backend!(back::Union{Missing, Module, AbstractNFFTBackend})
 
 Set the default NFFT plan backend. A module `back` must implement `back.backend()`.
+
+A package that implements a backend activates it when it is loaded only if no backend is active,
+in its `__init__`: `ismissing(AbstractNFFTs.active_backend()) && activate!()`. Loading a second
+backend, also as a dependency of another package, then leaves the user's choice unchanged.
 """
 set_active_backend!(back::Module) = set_active_backend!(back.backend())
 function set_active_backend!(back::Union{Missing, AbstractNFFTBackend})
   nfft_backend[][] = back
 end
+"""
+    active_backend()
+
+The backend that `plan_nfft(k, N)` and the other functions without a backend argument use:
+the one set within a scope with `with(nfft_backend => …)`, otherwise the one set with
+[`set_active_backend!`](@ref AbstractNFFTs.set_active_backend!); `missing` if none is set.
+"""
 active_backend() = nfft_backend[][]
 function no_backend_error() 
   error(
@@ -211,6 +222,15 @@ In-place adjoint transform of `fHat` (size `size_out(p)`) into `f` (size `size_i
 In-place transposed NFCT/NFST of `fHat` (size `size_out(p)`) into `f` (size `size_in(p)`).
 """
 @mustimplement LinearAlgebra.mul!(f::AbstractArray, p::Transpose{T,<:AbstractRealFTPlan{T}}, fHat::AbstractArray) where {T}
+
+"""
+    AbstractNFFTs.backend(p)
+
+The backend that made the plan `p`, e.g. `NFFTBackend()`. Code that makes further plans from `p`,
+such as `sdc` of NFFTTools, uses it, so that they come from the same implementation as `p`
+whatever backend is active.
+"""
+@mustimplement backend(p::AbstractFTPlan)
 
 """
     size_in(p)

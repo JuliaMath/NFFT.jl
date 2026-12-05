@@ -26,10 +26,10 @@ Fejér kernel, a trigonometric polynomial on the doubled array with coefficients
 ``c_l = \\prod_d (N_d - |l_d|)``. Hence ``S = A_{2N} \\operatorname{diag}(c) A_{2N}^{\\mathsf{H}}``
 costs one NFFT and one adjoint NFFT of size `2 .* N`, and `iters` (default 50) steps of conjugate
 gradients minimise the Frobenius error. The weights can be negative. The plan of size `2 .* N` is
-made with the active backend.
+made with the backend of `p`.
 
 For a plan with batch dimensions (`dims`) the weights are those of a plan without batch dimensions
-on the same nodes, made with the active backend at the accuracy of `p`.
+on the same nodes, made with the backend of `p` at the accuracy of `p`.
 """
 function sdc(p::AbstractNFFTPlan{T,D,1}; method::Symbol = :pipemenon,
              iters::Int = method === :frobenius ? 50 : 20) where {T<:Real,D}
@@ -41,7 +41,7 @@ function sdc(p::AbstractNFFTPlan{T,D,1}; method::Symbol = :pipemenon,
 end
 
 function sdc(p::AbstractNFFTPlan{T}; kwargs...) where {T<:Real}
-  q = plan_nfft(nodes(p), transform_size(p); reltol = accuracy(p), eltype = T)
+  q = plan_nfft(backend(p), nodes(p), transform_size(p); reltol = accuracy(p), eltype = T)
   return sdc(q; kwargs...)
 end
 
@@ -62,7 +62,7 @@ end
 # wᵀSw − 2|I_N| Σw + |I_N| is the squared Frobenius error ‖Aᴴ diag(w) A − I‖²_F.
 function frobenius_weights!(w::AbstractVector{T}, p::AbstractNFFTPlan{T,D,1}; iters::Int) where {T<:Real,D}
   N = size_in(p)
-  p2 = plan_nfft(nodes(p), 2 .* N; reltol = max(1e-8, 10 * eps(T)), eltype = T)
+  p2 = plan_nfft(backend(p), nodes(p), 2 .* N; reltol = max(1e-8, 10 * eps(T)), eltype = T)
   # the doubled array holds l = −N_d … N_d − 1; c vanishes at l = −N_d
   c = similar(w, T, 2 .* N)
   copyto!(c, [prod(map((i, n) -> max(n - abs(i - 1 - n), 0), Tuple(I), N)) for I in CartesianIndices(2 .* N)])

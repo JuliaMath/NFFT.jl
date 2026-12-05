@@ -128,6 +128,8 @@ AbstractNFCTPlan
 AbstractNFSTPlan
 AbstractRNFFTPlan
 AbstractNFFTs.set_active_backend!
+AbstractNFFTs.active_backend
+AbstractNFFTs.backend
 DEFAULT_RELTOL
 default_reltol
 GenericOptions
