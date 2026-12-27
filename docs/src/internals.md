@@ -57,7 +57,7 @@ data: in `Float32`, ``k \tilde N`` would be off by about ``10^{-2}`` grid points
 ![Adjoint resampling with tile buffers](./assets/nfft_tiles.svg)
 
 At plan time the nodes are sorted into tiles of the grid by a parallel counting sort. A transform
-processes the grid tile by tile, and every task takes the next tile from a shared counter:
+processes the grid tile by tile, and every task takes the next unit of work, usually a tile, from a shared counter:
 
 - **Resampling** (grid to nodes): the task copies the tile with its halo into a private buffer and
   computes the values of the tile's nodes from it. Reading from the compact copy instead of the
@@ -69,6 +69,10 @@ processes the grid tile by tile, and every task takes the next tile from a share
   grid. Neighbouring buffers overlap, so this addition takes a lock for each tile of the grid it
   touches, one lock at a time. In 3D the buffer slides through a column of tiles and adds only the
   slices that the next tile no longer touches.
+
+With radial or clustered nodes a few tiles hold much of the work, and tasks that are done would wait
+for them. A tile with more than about an eighth of a task's share of the nodes is therefore split into
+several units, and the columns in 3D are cut by the work in them, not by their length.
 
 Each node is handled exactly once, by one task, and no two tasks write to the same memory at the
 same time.

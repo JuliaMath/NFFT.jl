@@ -215,9 +215,9 @@ function trafo_core!(out, a::AblatedCore, f)
     sched = Val(s.schedule); pf = Val(s.prefetch)
     node = s.rowdot2 ? resample_node : resample_node1
     if s.wrap === :index
-      ab_resample_wrap!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, h[1], length(rb), node, sched, pf)
+      ab_resample_wrap!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, h[1], rb, node, sched, pf)
     elseif s.interp === :global
-      ab_resample_global!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, length(rb), node, sched, pf)
+      ab_resample_global!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, rb, node, sched, pf)
     else
       cp = s.halo ? tile_copy! : WrapCopy(h[1], c.Ñ)
       direct = s.interp === :auto && s.halo ? direct_below(c.kernel, rb) : 0
@@ -253,11 +253,18 @@ function adjoint_core!(f, a::AblatedCore, vals)
   f
 end
 
+support_width(::Union{SymKernel{W},FullKernel{W}}) where {W} = W
+
+# The units of the default loops; whole tiles with :chunks and with one buffer per tile, which two tasks
+# must not share.
+ab_units(b, order, K, bufs, tb, sched, c) =
+  TileUnits(b, order, tb === nothing && sched === Val(:dynamic) ?
+                      unit_limit(b, support_width(K), size(bufs[1], 1), length(bufs), c) : typemax(Int))
+
 # resample! of resampling.jl with the kernel K, the coordinates xs, the copy cp, the node function,
 # the schedule and the prefetch as arguments.
 function ab_resample!(out, gp, K, xs, b::Binned{D}, Ñ, bufs, tb, cp, node::F, sched, direct, ::Val{pf}) where {D,F,pf}
-  foreach_tile(it -> tb === nothing && fill!(bufs[it], 0), b.order1, length(bufs), sched) do it, t
-    r = b.tileptr[t]:b.tileptr[t+1]-1
+  foreach_tile(it -> tb === nothing && fill!(bufs[it], 0), ab_units(b, b.order1, K, bufs, tb, sched, TRAFO_UNIT), length(bufs), sched) do it, (t, r)
     isempty(r) && return
     if length(r) < direct
       g, o = gp, ntuple(_ -> 0, Val(D))
@@ -277,9 +284,8 @@ end
 
 # Interpolation from the padded grid itself, tiles taken as in `ab_resample!` (FINUFFT and NFFT3
 # read the global grid; here without index wrapping, thanks to the halo).
-function ab_resample_global!(out, gp, K, xs, b::Binned{D}, Ñ, ntasks, node::F, sched, ::Val{pf}) where {D,F,pf}
-  foreach_tile(_ -> nothing, b.order1, ntasks, sched) do it, t
-    r = b.tileptr[t]:b.tileptr[t+1]-1
+function ab_resample_global!(out, gp, K, xs, b::Binned{D}, Ñ, bufs, node::F, sched, ::Val{pf}) where {D,F,pf}
+  foreach_tile(_ -> nothing, ab_units(b, b.order1, K, bufs, nothing, sched, TRAFO_UNIT), length(bufs), sched) do it, (t, r)
     @inbounds for q in r
       pf && q + 6 <= last(r) && prefetch_w(out, b.perm[q + 6])
       sw = map(@inline((x, n) -> support(K, x, n)), xs[q], Ñ)
@@ -292,9 +298,8 @@ end
 # Interpolation from the padded grid without its halo (FINUFFT, NFFT3): a node whose support lies
 # inside the interior reads it directly, the others through per-dimension lists of wrapped indices
 # (FINUFFT's interp_*_wrap). Tiles taken as in `ab_resample!`.
-function ab_resample_wrap!(out, gp, K, xs, b::Binned{D}, Ñ, h1, ntasks, node::F, sched, ::Val{pf}) where {D,F,pf}
-  foreach_tile(_ -> nothing, b.order1, ntasks, sched) do it, t
-    r = b.tileptr[t]:b.tileptr[t+1]-1
+function ab_resample_wrap!(out, gp, K, xs, b::Binned{D}, Ñ, h1, bufs, node::F, sched, ::Val{pf}) where {D,F,pf}
+  foreach_tile(_ -> nothing, ab_units(b, b.order1, K, bufs, nothing, sched, TRAFO_UNIT), length(bufs), sched) do it, (t, r)
     @inbounds for q in r
       pf && q + 6 <= last(r) && prefetch_w(out, b.perm[q + 6])
       sw = map(@inline((x, n) -> support(K, x, n)), xs[q], Ñ)
@@ -340,8 +345,7 @@ end
 # (dimension 1 fastest, as NFFT.jl 0.14), otherwise in tile order as the default.
 function ab_resample_adjoint_tiles!(gp, K, xs, b::Binned{D}, vals, Ñ, L, bufs, tb, fl::F, pf, sched) where {D,F}
   order = sched === Val(:chunks) ? b.order1 : (1:length(b.tileptr)-1)
-  foreach_tile(_ -> nothing, order, length(bufs), sched) do it, t
-    r = b.tileptr[t]:b.tileptr[t+1]-1
+  foreach_tile(_ -> nothing, ab_units(b, order, K, bufs, tb, sched, ADJOINT_UNIT), length(bufs), sched) do it, (t, r)
     isempty(r) && return
     buf = tilebuf(bufs, tb, it, t)
     o = b.origins[t]
@@ -354,19 +358,16 @@ end
 
 # resample_adjoint_slide! of resampling.jl (per-tile buffers: that of the first tile of a segment).
 function ab_resample_adjoint_slide!(gp, K, xs, b::Binned{D}, vals, Ñ, L, bufs, tb, fl::F, pf, sched) where {D,F}
-  ntD = b.ntiles[D]; ncol = prod(Base.front(b.ntiles))
   ntasks = length(bufs); B = L.B
-  nseg = clamp(cld(8ntasks, ncol), 1, ntD); seglen = cld(ntD, nseg)
-  segs = [(c - 1) * ntD .+ (s:min(s + seglen - 1, ntD)) for c in 1:ncol for s in 1:seglen:ntD]
   E = size(bufs[1], 1)
+  segs = column_segments(b, support_width(K), E, B, ntasks; split=tb === nothing)
   S = E^(D - 1)
-  foreach_tile(_ -> nothing, segs, ntasks, sched) do it, tiles
-    b.tileptr[last(tiles)+1] > b.tileptr[first(tiles)] || return
+  foreach_tile(_ -> nothing, segs, ntasks, sched) do it, (tiles, nodes)
     buf = tilebuf(bufs, tb, it, first(tiles))
     fill!(buf, 0)
     for t in tiles
       o = b.origins[t]
-      ab_spread_nodes!(buf, K, xs, b, vals, Ñ, o, b.tileptr[t]:b.tileptr[t+1]-1, pf)
+      ab_spread_nodes!(buf, K, xs, b, vals, Ñ, o, intersect(b.tileptr[t]:b.tileptr[t+1]-1, nodes), pf)
       if t == last(tiles)
         fl(gp, buf, o, L)
       else
