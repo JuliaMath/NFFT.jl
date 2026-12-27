@@ -33,6 +33,20 @@
     ntasks > 1 && @test maximum(work, segs) <= max(1.5total / (8ntasks), NFFT.ADJOINT_UNIT * E^D) + tilecost
   end
 
+  @testset "nodes sorted by cells, D = $D, $T" for D in (2, 3), T in (Float64, Float32)
+    J = 5000; Ñ = ntuple(d -> 40 + 6d, D); B = 16; cell = 4
+    k = T.(clamp.(crowded(D, J) .* 10, -0.5, 0.49)); k[:, 1] .= -T(0.5); k[:, 2] .= prevfloat(T(0.5))
+    a = NFFT.Binned(k, Ñ, B, 1); b = NFFT.Binned(k, Ñ, B, 3; cell)
+    @test b.tileptr == a.tileptr && isperm(b.perm)
+    @test all(q -> b.xs[q] == Tuple(k[:, b.perm[q]]), 1:J)
+    key(q, t) = reverse((floor.(Int, NFFT.gridpos.(b.xs[q], Ñ)) .- b.origins[t]) .÷ cell)
+    for t in eachindex(b.origins)
+      r = b.tileptr[t]:b.tileptr[t+1]-1
+      @test sort(b.perm[r]) == sort(a.perm[r])
+      @test issorted([(key(q, t), b.perm[q]) for q in r])
+    end
+  end
+
   @testset "transforms, N = $N, $(nameof(nodes))" for N in ((500,), (40, 36), (20, 24, 18)), nodes in (crowded, radial)
     D = length(N); J = 20_000
     k = clamp.(nodes(D, J), -0.5, 0.49)

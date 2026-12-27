@@ -48,11 +48,11 @@ function NFFTCore(k::AbstractMatrix, N::NTuple{D,Int}, Ñ::NTuple{D,Int}, W, φ:
                   kernel=make_kernel(φ, W, T)) where {D,F,T}
   K = kernel
   invphi = fft === nothing ? ntuple(_ -> T[], D) : inv_kernel_ft(φ, W, N, Ñ, T, nthreads)
-  B = B === nothing ? default_tile(D, W, size(k, 2) / prod(Ñ)) : B
+  B = B === nothing ? default_tile(D, W) : B
   h = halo(W)
   gp = Array{Complex{T}}(undef, padded_size(Ñ, W))   # zeroed by every transform
   g = interior(gp, h, Ñ)
-  binned = @stage :sort Binned(k, Ñ, B, nthreads)
+  binned = @stage :sort Binned(k, Ñ, B, nthreads; cell=default_cell(D))
   nt = stage_tasks(N, Ñ, W, size(k, 2), size(gp), nthreads)
   NFFTCore(N, Ñ, W, B, K, invphi, binned, gp, unkept_runs(N, Ñ, h, size(gp), nthreads),
            PassFFT(fft, g, N, Val(:fwd); nthreads=nt.fft), PassFFT(fft, g, N, Val(:bwd); nthreads=nt.fft),

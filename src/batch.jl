@@ -48,7 +48,7 @@ function BatchCore(k::AbstractMatrix, N::NTuple{D,Int}, Ñ::NTuple{D,Int}, W, φ
     F = nothing
     x, Nf, tdims = g, (Lp, N...), 2:D+1
   end
-  binned = binned === nothing ? Binned(k, Ñ, B, nthreads) : binned
+  binned = binned === nothing ? Binned(k, Ñ, B, nthreads; cell=default_cell(D)) : binned
   fwd = PassFFT(fft, x, Nf, Val(:fwd); nthreads, tdims)
   bwd = PassFFT(fft, x, Nf, Val(:bwd); nthreads, tdims)
   BatchCore{D,typeof(K),T,nodetype(binned),D + 1,CH,typeof(fwd),typeof(bwd),typeof(fft)}(L, N, Ñ, W, B, K, invphi, binned,

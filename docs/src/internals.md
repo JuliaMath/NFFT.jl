@@ -79,9 +79,10 @@ same time.
 
 The tile edge ``B`` balances the two: the resampling wants small tiles (buffers in the cache), the
 adjoint resampling large ones (zeroing and adding back ``(B + W + 1)^D`` buffer points per tile).
-In 3D the best edge also depends on how many nodes fall into a tile, so the plan chooses it from
-``W`` and the nodes per grid point ``J/|\tilde{\bm{N}}|``: smaller tiles for dense nodes, larger ones
-for sparse nodes (measured on an M1 Max; `tilesize` overrides it).
+In 3D the nodes of a tile are also sorted by cells of ``4^3`` grid points, as in ducc: consecutive nodes
+then touch mostly the same part of the buffer, which stays in the L1 cache although the whole buffer does
+not fit. The sort is part of the plan and costs less than one transform saves in typical cases
+(measured on an M1 Max; `tilesize` overrides the edge).
 
 ## Tasks per stage
 

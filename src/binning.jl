@@ -14,7 +14,9 @@ end
 
 nodetype(::Binned{D,T}) where {D,T} = T
 
-function Binned(k::AbstractMatrix{T}, Ñ::NTuple{D,Int}, B::Int, nthreads) where {D,T}
+# With cell > 0 the nodes of a tile are sorted by cells of that edge (see sort_cells!), otherwise they
+# keep the order of the input.
+function Binned(k::AbstractMatrix{T}, Ñ::NTuple{D,Int}, B::Int, nthreads; cell::Int=0) where {D,T}
   J = size(k, 2)
   ntiles = cld.(Ñ, B)
   nt = prod(ntiles)
@@ -56,7 +58,43 @@ function Binned(k::AbstractMatrix{T}, Ñ::NTuple{D,Int}, B::Int, nthreads) where
     origins[ti] = (Tuple(I) .- 1) .* B
     order1[i] = ti
   end
-  Binned{D,T}(xs, perm, tileptr, ntiles, origins, order1)
+  b = Binned{D,T}(xs, perm, tileptr, ntiles, origins, order1)
+  0 < cell < B && sort_cells!(b, Ñ, B, cell, nthreads)
+  b
+end
+
+# Sort the nodes of every tile by cells of edge `cell` grid points, dimension 1 fastest, by a counting
+# sort per tile (stable: nodes of a cell keep their order). Consecutive nodes then touch mostly the same
+# rows of the tile buffer, which stay in the L1 cache even where the buffer does not fit into it.
+function sort_cells!(b::Binned{D,T}, Ñ, B, cell, nthreads) where {D,T}
+  nc = cld(B, cell); ncells = nc^D
+  strides = ntuple(d -> nc^(d - 1), Val(D))
+  nt = length(b.origins)
+  nmax = maximum(t -> b.tileptr[t+1] - b.tileptr[t], 1:nt; init=0)
+  next = Threads.Atomic{Int}(1)
+  tasks(min(nthreads, nt)) do _
+    key = Vector{Int32}(undef, nmax); perm = Vector{Int}(undef, nmax); xs = Vector{NTuple{D,T}}(undef, nmax)
+    ptr = Vector{Int}(undef, ncells + 1)
+    while (t = Threads.atomic_add!(next, 1)) <= nt
+      q0 = b.tileptr[t] - 1; n = b.tileptr[t+1] - 1 - q0
+      n > 1 || continue
+      o = b.origins[t]
+      fill!(ptr, 0)
+      @inbounds for i in 1:n
+        x = b.xs[q0+i]
+        c = 1 + sum(ntuple(d -> min((floor_int(gridpos(x[d], Ñ[d])) - o[d]) ÷ cell, nc - 1) * strides[d], Val(D)))
+        key[i] = c; perm[i] = b.perm[q0+i]; xs[i] = x
+        ptr[c+1] += 1
+      end
+      ptr[1] = q0 + 1
+      @inbounds for c in 1:ncells; ptr[c+1] += ptr[c]; end
+      @inbounds for i in 1:n
+        c = key[i]; q = ptr[c]; ptr[c] = q + 1
+        b.perm[q] = perm[i]; b.xs[q] = xs[i]
+      end
+    end
+  end
+  b
 end
 
 # The work of a loop over the tiles, as pairs (tile, sorted nodes): tiles with more than `limit` nodes
@@ -128,19 +166,16 @@ function column_segments(b::Binned{D}, W, E, B, ntasks; split=true) where {D}
   segs
 end
 
-# Tile edge (grid points) for ν nodes per grid point. The resampling wants small tiles (buffers in
-# L1/L2), the adjoint resampling large ones (zeroing and flushing (B+W+1)^D buffer points per tile).
-# In 3D the balance shifts with ν: few nodes per tile leave the per-tile cost dominant, many nodes
-# per tile the per-node cost. Measured best sum of trafo and adjoint on an M1 Max, 1 and 8 threads.
-function default_tile(D, W, ν=0.1)
-  D == 1 && return 1024
-  D == 2 && return 64
-  ν < 0.02 && return W <= 12 ? 16 : 12
-  W <= 6 && return ν >= 1 ? 10 : 16
-  W <= 8 && return 12
-  B = W <= 10 ? 12 : 10
-  ν >= 0.2 ? B - 2 : B
-end
+# Tile edge (grid points). The resampling wants small tiles (buffers in the cache), the adjoint resampling
+# large ones (zeroing and flushing (B+W+1)^D buffer points per tile). In 3D, with the nodes sorted by
+# cells, one edge per W serves all node densities: best sum of trafo and adjoint, or within 10 % of
+# it, for J/N = 0.1…10 on an M1 Max with 1 and 8 threads.
+default_tile(D, W) = D == 1 ? 1024 : D == 2 ? 64 : D == 3 && W <= 12 ? 16 : 12
+
+# Edge of the cells by which the nodes are sorted within a tile (sort_cells!), 0: not sorted. In 1D and 2D
+# the buffers fit into the L1 cache (of an M1) and the order makes no difference. ducc sorts its nodes in this
+# way.
+default_cell(D) = D >= 3 ? 4 : 0
 
 # One lock per tile of edge B of the padded grid, for flushing the private buffers of the adjoint resampling.
 struct TileLocks{D}
