@@ -37,8 +37,8 @@ const LIBS = Dict(
   "FINUFFT Python native" => (env=joinpath(ROOT, "envs", "nfft"), adapter="python_case.jl"),
 )
 
-const COLUMNS = ["suite", "lib", "transform", "D", "N", "J", "L", "nodes", "T", "threads", "tol", "tol_used", "sigma_req", "round", "load",
-                 "err_trafo", "err_adj", "t_plan", "t_trafo", "t_adj", "t_trafo_med", "t_adj_med",
+const COLUMNS = ["suite", "lib", "transform", "D", "N", "J", "L", "nodes", "data", "T", "threads", "tol", "tol_used", "sigma_req", "round", "load",
+                 "err_trafo", "err_trafo_max", "err_adj", "t_plan", "t_trafo", "t_adj", "t_trafo_med", "t_adj_med",
                  "alloc_trafo", "alloc_adj", "W", "sigma", "grid", "grid_adj", "window", "fft_flag", "lib_version", "lib_library",
                  "rule", "rule_tol", "rule_window", "rule_W", "rule_W_adj", "rule_sigma", "rule_sigma_adj", "rule_beta", "rule_beta_adj",
                  "rule_grid", "rule_grid_adj", "rep_W", "rep_W_adj", "rep_sigma", "rep_sigma_adj", "rep_beta", "rep_beta_adj",
@@ -116,7 +116,7 @@ end
 # on the same problem) in random order and the tasks of a case in random order, so that drift
 # (thermal, background load) spreads over the candidates. Every result records its round and the
 # load average (1, 5, 15 min) when the round started.
-case_key(t) = (t["transform"], t["N"], t["J"], get(t, "L", 1), t["nodes"], t["T"], t["tol"], get(t, "seed", 1234))
+case_key(t) = (t["transform"], t["N"], t["J"], get(t, "L", 1), t["nodes"], get(t, "data", "random"), t["T"], t["tol"], get(t, "seed", 1234))
 function run_rounds(tasks, rounds; io=stdout)
   results = Dict{String,Any}[]
   for r in 1:rounds
@@ -299,7 +299,7 @@ end
 
 # ── comparison ───────────────────────────────────────────────────────────────────────────────
 
-key(r; lib=true) = (lib ? r["lib"] : "", r["transform"], r["N"], r["J"], get(r, "L", 1), r["nodes"], r["T"],
+key(r; lib=true) = (lib ? r["lib"] : "", r["transform"], r["N"], r["J"], get(r, "L", 1), r["nodes"], get(r, "data", "random"), r["T"],
                     r["threads"], r["tol"], get(r, "sigma_req", ""), get(r, "rule", ""), get(r, "fft_flag", ""),
                     get(r, "variant", ""), get(r, "round", ""))
 ok(r) = get(r, "skipped", "") == "" && get(r, "error", "") == ""

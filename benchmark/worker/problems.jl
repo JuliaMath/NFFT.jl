@@ -10,6 +10,12 @@
 #   nnfft: prod(N) sources y_l uniform in Π_d [-N_d/2, N_d/2), g_j = Σ_l f_l e^{-2πi k_j·y_l}, adjoint
 #          e^{+2πi k_j·y_l}; the same space-frequency extent as an NFFT of size N
 # A batch of L transforms has the data as (input..., L) and (J, L); the reference covers slice 1.
+#
+# Data (`data`): "random" (default) is Gaussian noise in both directions. "edge" (nfft only) tests the
+# band edge, where the aliasing error of a mode is largest: the input of the direct transform is the
+# single mode l_d = -N_d÷2, and the adjoint of random values is compared at modes next to the band
+# edge in every dimension. Averaged over random values, the relative squared error of the adjoint at
+# a mode is that of the direct transform of this mode, so both measure the same quantity.
 
 using Random, LinearAlgebra, Serialization
 
@@ -28,6 +34,7 @@ struct Problem
 end
 
 const NSAMPLES = 64
+const NSAMPLES_EDGE = 4096    # nodes for a single mode, whose exact values cost one product each
 
 function nodes(dist, D, J, rng)
   if dist == "uniform" || (dist == "radial" && D == 1)
@@ -84,9 +91,23 @@ function Problem(task::Dict{String,Any})
   y = realout ? randn(rng, T, J, L) : randn(rng, Complex{T}, J, L)
   ref_nodes = rand(rng, 1:J, NSAMPLES)
   ref_modes = [CartesianIndex(ntuple(d -> rand(rng, 1:Nin[d]), length(Nin))) for _ in 1:NSAMPLES]
+  data = get(task, "data", "random")
+  if data == "edge"
+    kind == "nfft" || error("data = \"edge\" is defined for the transform nfft only, got $kind")
+    fill!(x, 0); x[ntuple(_ -> 1, D)..., :] .= 1
+    ref_nodes = rand(rng, 1:J, NSAMPLES_EDGE)
+    # within N_d/64 modes of either end of the band
+    ref_modes = [CartesianIndex(ntuple(D) do d
+                   i = rand(rng, 1:max(1, N[d] ÷ 64))
+                   rand(rng, Bool) ? i : N[d] + 1 - i
+                 end) for _ in 1:NSAMPLES]
+  elseif data != "random"
+    error("unknown data $data")
+  end
   # the exact sums take up to seconds (3D: 64·J·D phases); the problem is deterministic, so they
   # are cached on disk
-  file = joinpath(REFCACHE, string(hash((kind, N, J, L, task["nodes"], task["T"], get(task, "seed", 1234), NSAMPLES)); base=16) * ".jls")
+  id = (kind, N, J, L, task["nodes"], task["T"], get(task, "seed", 1234), NSAMPLES)
+  file = joinpath(REFCACHE, string(hash(data == "random" ? id : (id..., data, NSAMPLES_EDGE)); base=16) * ".jls")
   ref_trafo, ref_adjoint = if isfile(file)
     deserialize(file)
   else
@@ -95,7 +116,8 @@ function Problem(task::Dict{String,Any})
     r = kind == "nnfft" ?
       ([ref_nnfft(kd[:, j:j], Float64.(src), x1, -1) for j in ref_nodes],
        [ref_nnfft(Float64.(src[:, I[1]:I[1]]), kd, y1, 1) for I in ref_modes]) :
-      ([ref_direct(kind, kd[:, j], N, Nin, x1) for j in ref_nodes],
+      ([data == "edge" ? prod(basis(kind, mode(kind, d, 1, N[d]), kd[d, j]) for d in 1:D) :
+        ref_direct(kind, kd[:, j], N, Nin, x1) for j in ref_nodes],
        [ref_adj(kind, kd, N, I, y1) for I in ref_modes])
     mkpath(REFCACHE); serialize(file, r)
     r
@@ -144,6 +166,9 @@ end
 
 relerr(a, b) = norm(a - b) / norm(b)
 err_trafo(p::Problem, out) = relerr(ComplexF64[out[j, 1] for j in p.ref_nodes], p.ref_trafo)
+# largest error of a sampled node, relative to the root mean square of the exact values
+err_trafo_max(p::Problem, out) =
+  maximum(abs(out[j, 1] - r) for (j, r) in zip(p.ref_nodes, p.ref_trafo)) * sqrt(length(p.ref_trafo)) / norm(p.ref_trafo)
 function err_adjoint(p::Problem, out)
   D = length(p.N)
   relerr(ComplexF64[out[Tuple(I)..., 1] for I in p.ref_modes], p.ref_adjoint)

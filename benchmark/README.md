@@ -213,6 +213,11 @@ julia benchmark/bench.jl run fftflags                      # 96 tasks
 Delivered error against the requested tolerance (`err_trafo`, `err_adj` against `tol`) for every CPU
 library: uniform random nodes and nodes on a regular lattice (`cartesian`, the first J points of an
 n^D lattice from −1/2 with spacing 1/n), the tolerance sweep of `pareto`, Float64 and Float32.
+Column `data`: `random` is noise in both directions; `edge` tests the band edge, where the aliasing
+error of a mode is largest. There the direct transform gets the single mode −N/2 (`err_trafo` over
+4096 nodes), and the adjoint of random values is compared at 64 modes next to the band edge only
+(`err_adj`), so its error is not relative to the whole output. `err_trafo_max` is the largest error
+of a sampled node relative to the root mean square of the exact values.
 
 ## Suites of the paper campaign
 

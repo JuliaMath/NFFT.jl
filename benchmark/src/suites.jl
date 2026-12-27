@@ -16,12 +16,12 @@ isnfft(lib) = lib in NFFT_LIBS
 # "vendor"), `ablate` (NFFT.jl's ablation switches, "name=value;…", see the adapter), `measure`
 # (NFFT.jl's plan option), `lib_opts` (cuFINUFFT's options, "name=value;…"), `calls_per_sync` (GPU
 # timing). `variant` can also be given, as a name for the combination.
-function task(; lib, N, J=prod(N), transform="nfft", L=1, nodes="uniform", T="Float64", tol=1e-8,
+function task(; lib, N, J=prod(N), transform="nfft", L=1, nodes="uniform", data="random", T="Float64", tol=1e-8,
               threads=8, budget=0.1, seed=1234, suite="", stages=false, plans=3, sigma_req=nothing, rule=nothing,
               fft_flag=nothing, fft_backend=nothing, ablate=nothing, measure=false, lib_opts=nothing,
               calls_per_sync=nothing, variant=nothing)
   t = Dict{String,Any}("lib" => lib, "transform" => transform, "N" => collect(N), "J" => J, "L" => L,
-                       "nodes" => nodes, "T" => T, "tol" => tol, "threads" => threads, "budget" => budget,
+                       "nodes" => nodes, "data" => data, "T" => T, "tol" => tol, "threads" => threads, "budget" => budget,
                        "seed" => seed, "suite" => suite, "stages" => stages, "plans" => plans)
   sigma_req === nothing || (t["sigma_req"] = sigma_req)
   rule === nothing || (t["rule"] = rule)
@@ -118,11 +118,12 @@ const DENSITIES = [0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100]
   for tol in opt(o, :tols, [1e-4, 1e-8]) for lib in opt(o, :libs, COMPETITORS)]
 
 # Accuracy contract (paper M1): delivered error against the requested tolerance for every CPU library,
-# uniform random nodes and nodes on a Cartesian lattice, the tolerance sweep of `pareto`, J = |N|.
-@suite "contract" "delivered error against tolerance: all CPU libraries, uniform and Cartesian nodes, D = 1…3" o -> [
-  task(; lib, N=SIZES[D], nodes, tol, T, threads=opt(o, :threads, [default_threads()])[1], budget=opt(o, :budget, 0.05),
+# uniform random nodes and nodes on a Cartesian lattice, random data and data at the band edge (see
+# worker/problems.jl), the tolerance sweep of `pareto`, J = |N|.
+@suite "contract" "delivered error against tolerance: all CPU libraries, uniform and Cartesian nodes, random data and the band edge, D = 1…3" o -> [
+  task(; lib, N=SIZES[D], nodes, data, tol, T, threads=opt(o, :threads, [default_threads()])[1], budget=opt(o, :budget, 0.05),
        plans=1, suite="contract")
-  for D in opt(o, :dims, [1, 2, 3]) for nodes in ["uniform", "cartesian"] for T in opt(o, :T, ["Float64", "Float32"])
+  for D in opt(o, :dims, [1, 2, 3]) for nodes in ["uniform", "cartesian"] for data in ["random", "edge"] for T in opt(o, :T, ["Float64", "Float32"])
   for tol in opt(o, :tols, tolsweep(T))
   for lib in opt(o, :libs, ["NFFT", "FINUFFT", "FINUFFT 2.5", "ducc", "NonuniformFFTs", "NFFT 0.14"])]
 

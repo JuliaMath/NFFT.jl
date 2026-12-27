@@ -104,7 +104,7 @@ function timeit(f, budget, cps=1; probe=nothing)
   probe === nothing ? (minimum(ts), median(ts)) : (minimum(ts), median(ts), best)
 end
 
-problem_key(t) = (t["transform"], t["N"], t["J"], get(t, "L", 1), t["nodes"], t["T"], get(t, "seed", 1234))
+problem_key(t) = (t["transform"], t["N"], t["J"], get(t, "L", 1), t["nodes"], get(t, "data", "random"), t["T"], get(t, "seed", 1234))
 
 function natural(prob::Problem)
   L = size(prob.y, 2)
@@ -153,7 +153,8 @@ function measure(prob::Problem, task)
     st && stages_on!(false)
   end
   merge!(r, Dict{String,Any}("calls_per_sync" => cps,
-    "err_trafo" => err_trafo(prob, tohost(outT)), "err_adj" => err_adjoint(prob, tohost(outA)),
+    "err_trafo" => err_trafo(prob, tohost(outT)), "err_trafo_max" => err_trafo_max(prob, tohost(outT)),
+    "err_adj" => err_adjoint(prob, tohost(outA)),
     "tol_used" => tol_used, "t_plan" => t_plan, "t_trafo" => t_trafo, "t_adj" => t_adj,
     "t_trafo_med" => t_trafo_med, "t_adj_med" => t_adj_med,
     "alloc_trafo" => @allocated(trafo!(p, outT, x)), "alloc_adj" => @allocated(adjoint!(p, outA, y))))
@@ -296,7 +297,7 @@ function progress(r)
   haskey(r, "fft_flag") && r["lib"] != "NFFT" && (lib *= "/" * lowercase(r["fft_flag"][1:4]))
   head = @sprintf("  %-14s %-5s D=%d N=%-8d J=%-7d L=%-4d %-9s %-7s t=%-2d tol=%.0e",
                   lib, r["transform"], length(r["N"]), r["N"][1], r["J"], get(r, "L", 1),
-                  r["nodes"], r["T"], r["threads"], r["tol"])
+                  get(r, "data", "random") == "random" ? r["nodes"] : r["nodes"] * "/" * r["data"], r["T"], r["threads"], r["tol"])
   if haskey(r, "skipped")
     println(head, "  skipped: ", r["skipped"])
   elseif haskey(r, "error")
