@@ -162,7 +162,7 @@ transform of the outer window. Both node sets are first centred, which turns int
 The spacing ``h = 1/(2\sigma_1 K)`` keeps the targets inside the band where the division is well
 conditioned; the grid is large enough that the spreading never wraps around. With ``Y_d`` and
 ``K_d`` the half-widths of sources and targets, the inner NFFT has about ``4\sigma_1 Y_d K_d`` modes
-per dimension (``\sigma_1`` between 1.2 and 2.5): the cost follows the extent of the data, not the
+per dimension (``\sigma_1`` between 1.2 and 4): the cost follows the extent of the data, not the
 number of points. The error of the inner
 NFFT is amplified by at most ``A = \hat\varphi(0)/\hat\varphi(1/(2\sigma_1))``, so the plan chooses
 the outer window and the inner NFFT together, at the lowest predicted cost for the requested
