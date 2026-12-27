@@ -245,6 +245,7 @@ end
 AbstractNFFTs.size_in(p::NNFFTPlan) = p.Nin
 AbstractNFFTs.size_out(p::NNFFTPlan) = p.NOut
 AbstractNFFTs.nodes(p::NNFFTPlan) = p.k
+AbstractNFFTs.backend(::NNFFTPlan) = NFFTBackend()
 AbstractNFFTs.accuracy(p::NNFFTPlan) = p.accuracy
 
 function AbstractNFFTs.nodes!(p::NNFFTPlan{T,D}, k::AbstractMatrix) where {T,D}

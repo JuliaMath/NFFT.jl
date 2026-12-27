@@ -71,4 +71,16 @@ using NFFTTools: sdc, sdc!
   @test sdc(plan_nfft(k2, (5, 8, 8); dims = 2:3)) ≈ sdc(plan_nfft(k2, (8, 8)))
   # (4, 6, 4) → (4, 4) with 4 nodes: dims 1:2 or 2:3
   @test_throws ArgumentError sdc(plan_nfft(rand(2, 4) .- 0.5, (4, 6, 4); dims = 1:2))
+
+  # further plans come from the backend of p, not from the active one
+  pb = plan_nfft(k1, (16, 20); dims = 1); pf = plan_nfft(k, (8, 8))
+  wb, wf = sdc(pb), sdc(pf; method = :frobenius, iters = 10)
+  b = AbstractNFFTs.active_backend()
+  try
+    AbstractNFFTs.set_active_backend!(missing)
+    @test sdc(pb) ≈ wb
+    @test sdc(pf; method = :frobenius, iters = 10) ≈ wf
+  finally
+    AbstractNFFTs.set_active_backend!(b)
+  end
 end

@@ -63,6 +63,7 @@ AbstractNFFTs.size_out(p::DirectPlan) = (p.J,)
 AbstractNFFTs.size_in(p::NNDFTPlan) = (p.N,)
 AbstractNFFTs.size_out(p::NNDFTPlan) = (p.J,)
 AbstractNFFTs.nodes(p::Union{DirectPlan,NNDFTPlan}) = p.k
+AbstractNFFTs.backend(::Union{DirectPlan,NNDFTPlan}) = NFFTBackend()
 # Rounding of the result to T, and of the phase k·n in the wide type: its relative error eps
 # becomes an absolute error eps·|k·n| ≤ eps·ΣN of the phase (|2k·n| ≤ ΣN for the NDCT/NDST).
 AbstractNFFTs.accuracy(p::Union{NDFTPlan{T},NDCTPlan{T},NDSTPlan{T}}) where {T} = Float64(eps(T)) + Float64(eps(wide(T))) * sum(p.N)

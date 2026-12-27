@@ -244,6 +244,7 @@ own_nodes(::Type{S}, k, ::Type{T}) where {S,T} = (c = to_storage(S, k, T); c ===
 AbstractNFFTs.size_in(p::FastPlan) = p.Nin
 AbstractNFFTs.size_out(p::FastPlan) = p.NOut
 AbstractNFFTs.nodes(p::FastPlan) = p.k
+AbstractNFFTs.backend(::FastPlan) = NFFTBackend()
 AbstractNFFTs.accuracy(p::FastPlan) = p.accuracy
 
 """

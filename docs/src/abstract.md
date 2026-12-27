@@ -13,8 +13,8 @@ FINUFFT, ducc and NonuniformFFTs.jl on the [Performance](@ref) page uses its own
 
 ## Backends
 
-Each implementation has a backend type. Loading NFFT.jl activates its backend; others are chosen
-explicitly, globally or within a scope:
+Each implementation has a backend type. Loading an implementation activates its backend if no
+backend is active yet; otherwise backends are chosen explicitly, globally or within a scope:
 
 ```julia
 plan_nfft(k, N)                                  # active backend
@@ -24,6 +24,7 @@ NFFT.activate!()                                 # the same, by convention
 with(nfft_backend => OtherPackage.backend()) do  # within a scope
   nfft(k, f)
 end
+AbstractNFFTs.backend(p)                         # the backend that made the plan p
 ```
 
 ## Options: generic and specific
@@ -66,6 +67,7 @@ An implementation defines a backend, a plan type and the operations:
 struct MyBackend <: AbstractNFFTBackend end
 activate!() = AbstractNFFTs.set_active_backend!(MyBackend())
 backend() = MyBackend()
+__init__() = ismissing(AbstractNFFTs.active_backend()) && activate!()
 
 mutable struct MyPlan{T,D,R} <: AbstractNFFTPlan{T,D,R}
   ...
@@ -80,6 +82,7 @@ end
 AbstractNFFTs.size_in(p::MyPlan) = ...
 AbstractNFFTs.size_out(p::MyPlan) = ...
 AbstractNFFTs.nodes(p::MyPlan) = ...
+AbstractNFFTs.backend(p::MyPlan) = MyBackend()
 AbstractNFFTs.nodes!(p::MyPlan, k) = ...
 AbstractNFFTs.accuracy(p::MyPlan) = ...
 LinearAlgebra.mul!(fHat, p::MyPlan, f) = ...
