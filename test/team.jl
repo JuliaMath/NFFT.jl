@@ -22,9 +22,19 @@
   rng = Xoshiro(3)
   for N in ((2^15,), (64, 64), (16, 16, 16))
     k = rand(rng, length(N), 20_000) .- 0.5; f = randn(rng, ComplexF64, N); v = randn(rng, ComplexF64, 20_000)
-    p1 = nfft_plan(k, N; nthreads=1); g = p1 * f; h = adjoint(p1) * v
-    plans = [nfft_plan(k, N; nthreads=n) for n in (2, 4, 9, 4)]
+    p1 = nfft_plan(k, N; nthreads=1, W=9, σ=1.5); g = p1 * f; h = adjoint(p1) * v
+    plans = [nfft_plan(k, N; nthreads=n, W=9, σ=1.5) for n in (2, 4, 9, 4)]
     ts = map(p -> Threads.@spawn(all(_ -> p * f ≈ g && adjoint(p) * v ≈ h, 1:10)), plans)
     @test all(fetch, ts)
+  end
+end
+
+# Every number once, whatever the tasks do: all together, one alone, more tasks than numbers.
+@testset "Ranges of work" begin
+  for n in (0, 1, 7, 1000), nt in (1, 3, 16), alone in (false, true)
+    w = NFFT.WorkRanges(n, nt); got = [Int[] for _ in 1:nt]
+    run(it) = (s = 0; while true; i, s = NFFT.claim(w, it, s); i == 0 && break; push!(got[it], i); end)
+    alone ? run(nt) : NFFT.tasks(run, nt)
+    @test sort!(reduce(vcat, got)) == 1:n
   end
 end

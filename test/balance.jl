@@ -51,12 +51,13 @@
     D = length(N); J = 20_000
     k = clamp.(nodes(D, J), -0.5, 0.49)
     f = randn(rng, ComplexF64, N); v = randn(rng, ComplexF64, J)
-    p1 = nfft_plan(k, N; nthreads=1); p = nfft_plan(k, N; nthreads=8)
+    kernel = (W=9, σ=1.5)    # the planner's choice depends on the threads
+    p1 = nfft_plan(k, N; nthreads=1, kernel...); p = nfft_plan(k, N; nthreads=8, kernel...)
     @test p * f ≈ p1 * f rtol = 1e-13
     @test adjoint(p) * v ≈ adjoint(p1) * v rtol = 1e-13
     # batch dimensions run in loops of their own
     F = randn(rng, ComplexF64, 3, N...); V = randn(rng, ComplexF64, 3, J)
-    b1 = nfft_plan(k, size(F); dims=2:D+1, nthreads=1); b = nfft_plan(k, size(F); dims=2:D+1, nthreads=8)
+    b1 = nfft_plan(k, size(F); dims=2:D+1, nthreads=1, kernel...); b = nfft_plan(k, size(F); dims=2:D+1, nthreads=8, kernel...)
     @test b * F ≈ b1 * F rtol = 1e-13
     @test adjoint(b) * V ≈ adjoint(b1) * V rtol = 1e-13
   end

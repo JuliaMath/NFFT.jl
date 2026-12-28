@@ -57,7 +57,8 @@ data: in `Float32`, ``k \tilde N`` would be off by about ``10^{-2}`` grid points
 ![Adjoint resampling with tile buffers](./assets/nfft_tiles.svg)
 
 At plan time the nodes are sorted into tiles of the grid by a parallel counting sort. A transform
-processes the grid tile by tile, and every task takes the next unit of work, usually a tile, from a shared counter:
+processes the grid tile by tile. Every task takes units of work, usually tiles, first from a contiguous range of its own, whose
+neighbouring tiles share grid points in the cache of its core, and then from the ranges of the others:
 
 - **Resampling** (grid to nodes): the task copies the tile with its halo into a private buffer and
   computes the values of the tile's nodes from it. Reading from the compact copy instead of the
@@ -230,7 +231,7 @@ Two internal tools (not part of the API, for measurements only) take the impleme
   lock, a `ReentrantLock`, or atomic additions instead of the tile locks), `window` (a Horner chain
   per piece instead of the even/odd evaluation), `coords` (node coordinates read through the
   sorting permutation instead of a sorted copy), `rowregs`, `prefetch`, `slide` (no sliding buffer
-  in 3D), `schedule` (contiguous chunks of tiles instead of a shared counter), `bufs` (one buffer
+  in 3D), `schedule` (fixed chunks of tiles instead of ranges that the tasks take over from each other), `bufs` (one buffer
   per tile instead of per task) and `stagetasks = :all` (every stage of a small transform on all
   threads instead of the number `stage_tasks` estimates), `team = false` (tasks started anew in every stage); `ablated = true` makes the copies of the
   loops run with every switch at its default, the control. The list with the details is in

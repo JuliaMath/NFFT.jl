@@ -133,12 +133,16 @@ end
 
 function resample_b!(out, c::BatchCore{D,K,T,Tk,D1,CH}) where {D,K,T,Tk,D1,CH}
   b, L = c.binned, c.L
-  units = TileUnits(b, b.order1, unit_limit(b, c.W, size(c.bufs[1], 2), length(c.bufs), TRAFO_UNIT))
-  next = Threads.Atomic{Int}(1)
-  tasks(min(length(c.bufs), length(units))) do it
+  units = TileUnits(b, 1:length(b.origins), unit_limit(b, c.W, size(c.bufs[1], 2), length(c.bufs), TRAFO_UNIT))
+  nt = min(length(c.bufs), length(units))
+  work = WorkRanges(length(units), nt)
+  tasks(nt) do it
     buf = c.bufs[it]
     fill!(buf, 0)
-    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+    s = 0
+    while true
+      i, s = claim(work, it, s)
+      i == 0 && break
       t, r = units[i]
       isempty(r) && continue
       o = b.origins[t]
@@ -181,10 +185,14 @@ end
 function resample_adjoint_b!(c::BatchCore{D,K,T,Tk,D1,CH}, vals) where {D,K,T,Tk,D1,CH}
   b, L = c.binned, c.L
   units = TileUnits(b, 1:length(b.order1), unit_limit(b, c.W, size(c.bufs[1], 2), length(c.bufs), ADJOINT_UNIT))
-  next = Threads.Atomic{Int}(1)
-  tasks(min(length(c.bufs), length(units))) do it
+  nt = min(length(c.bufs), length(units))
+  work = WorkRanges(length(units), nt)
+  tasks(nt) do it
     buf = c.bufs[it]
-    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+    s = 0
+    while true
+      i, s = claim(work, it, s)
+      i == 0 && break
       t, r = units[i]
       isempty(r) && continue
       o = b.origins[t]

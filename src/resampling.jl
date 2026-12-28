@@ -160,32 +160,44 @@ end
 # σ = 1.25 and 2, Float64 and Float32, 1 and 8 threads (0.2–1.0× the resampling time; above it up to
 # 1.6× slower where the strides conflict). With uniform nodes this is the low density end (2D, W = 8,
 # σ = 2: ρ < 0.3; 3D, W = 16, σ = 1.25: ρ < 0.04).
-direct_below(::SymKernel{W}, bufs::AbstractVector{<:AbstractArray{<:Any,D}}) where {W,D} = 4 * length(bufs[1]) ÷ W^D
+# In 3D with W ≥ 8 the rows of a node are long and the copy pays off only for about four times as many nodes: with 50–120
+# nodes per tile the whole trafo takes 0.7–0.9 of the time without it (M1 Max and EPYC 7702, 1 and 8 threads).
+direct_below(::SymKernel{W}, bufs::AbstractVector{<:AbstractArray{<:Any,D}}) where {W,D} =
+  (D >= 3 && W >= 8 ? 16 : 4) * length(bufs[1]) ÷ W^D
 
-function resample!(out, gp, K::SymKernel{W}, b::Binned{D}, Ñ, bufs, cp=tile_copy!; direct=direct_below(K, bufs)) where {W,D}
-  units = TileUnits(b, b.order1, unit_limit(b, W, size(bufs[1], 1), length(bufs), TRAFO_UNIT))
-  next = Threads.Atomic{Int}(1)
-  tasks(min(length(bufs), length(units))) do it
-    next[] > length(units) && return      # a part claimed after the others have done all the work
+# CP: Julia does not specialise on a function that is only passed on.
+function resample!(out, gp, K::SymKernel{W}, b::Binned{D}, Ñ, bufs, cp::CP=tile_copy!; direct=direct_below(K, bufs)) where {W,D,CP}
+  # in 3D in the order of the grid in memory: up to 1.1 times faster than in the order of the nodes
+  units = TileUnits(b, D >= 3 ? b.order1 : 1:length(b.origins), unit_limit(b, W, size(bufs[1], 1), length(bufs), TRAFO_UNIT))
+  nt = min(length(bufs), length(units))
+  work = WorkRanges(length(units), nt)
+  tasks(nt) do it
+    i, s = claim(work, it, 0)
+    i == 0 && return      # a part claimed after the others have done all the work
     buf = bufs[it]
     fill!(buf, 0)
-    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+    while i > 0
       t, r = units[i]
-      isempty(r) && continue
-      if length(r) < direct
-        g, o = gp, ntuple(_ -> 0, Val(D))
-      else
-        g, o = buf, b.origins[t]
-        cp(buf, gp, o)
-      end
-      @inbounds for q in r
-        q + 6 <= last(r) && prefetch_w(out, b.perm[q + 6])
-        sw = map(@inline((x, n) -> support(K, x, n)), b.xs[q], Ñ)
-        out[b.perm[q]] = resample_node(g, map(first, sw) .- o, map(last, sw))
-      end
+      isempty(r) || resample_unit!(out, gp, K, b, Ñ, buf, cp, direct, t, r)
+      i, s = claim(work, it, s)
     end
   end
   out
+end
+
+# The sorted nodes r, all in tile t.
+@inline function resample_unit!(out, gp, K, b::Binned{D}, Ñ, buf, cp::CP, direct, t, r) where {D,CP}
+  if length(r) < direct
+    g, o = gp, ntuple(_ -> 0, Val(D))
+  else
+    g, o = buf, b.origins[t]
+    cp(buf, gp, o)
+  end
+  @inbounds for q in r
+    q + 6 <= last(r) && prefetch_w(out, b.perm[q + 6])
+    sw = map(@inline((x, n) -> support(K, x, n)), b.xs[q], Ñ)
+    out[b.perm[q]] = resample_node(g, map(first, sw) .- o, map(last, sw))
+  end
 end
 
 # Copy the tile at origin o with its halo into buf (the part inside the padded grid).
@@ -266,10 +278,14 @@ end
 # of tiles without buffers is slower because neighbouring tiles reload shared halo rows).
 function resample_adjoint_tiles!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L::TileLocks{D}, bufs, fl=flush!) where {W,D}
   units = TileUnits(b, 1:length(b.order1), unit_limit(b, W, size(bufs[1], 1), length(bufs), ADJOINT_UNIT))
-  next = Threads.Atomic{Int}(1)
-  tasks(min(length(bufs), length(units))) do it
+  nt = min(length(bufs), length(units))
+  work = WorkRanges(length(units), nt)
+  tasks(nt) do it
     buf = bufs[it]
-    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+    s = 0
+    while true
+      i, s = claim(work, it, s)
+      i == 0 && break
       t, r = units[i]
       isempty(r) && continue
       o = b.origins[t]
@@ -289,12 +305,16 @@ function resample_adjoint_slide!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L:
   ntasks = length(bufs); B = L.B
   E = size(bufs[1], 1)
   segs = column_segments(b, W, E, B, ntasks)
-  next = Threads.Atomic{Int}(1)
-  tasks(min(ntasks, length(segs))) do it
+  nt = min(ntasks, length(segs))
+  work = WorkRanges(length(segs), nt)
+  tasks(nt) do it
     buf = bufs[it]
     S = E^(D - 1)
-    while (si = Threads.atomic_add!(next, 1)) <= length(segs)
-      tiles, nodes = segs[si]
+    s = 0
+    while true
+      i, s = claim(work, it, s)
+      i == 0 && break
+      tiles, nodes = segs[i]
       fill!(buf, 0)
       for t in tiles
         o = b.origins[t]
