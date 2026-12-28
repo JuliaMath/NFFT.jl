@@ -248,10 +248,10 @@ end
 
 # Where the blocks pay in whole transforms with one thread. Direct: narrow windows, on an EPYC 7702 0.86–0.98 of the time for W ≤ 6
 # and 1.02–1.11 for W ≥ 9, on an M1 Max 0.80–0.98 in 3D and 0.98–1.12 in 2D. Adjoint: M1 Max 0.72–0.95 in 2D except
-# Float32 with W = 4, 0.87–0.98 in 3D for W ≤ 6; EPYC 7702 0.93–0.97 in 2D in Float32, no gain otherwise.
+# Float32 with W = 4, 0.87–0.98 in 3D for W ≤ 6; EPYC 7702 0.93–0.98 in 2D in Float32 for W = 5 and 6, 1.2 for W = 7, no gain otherwise.
 @inline blocked_trafo(::SymKernel{W}, ::Val{D}) where {W,D} = Val(Sys.ARCH === :x86_64 ? D >= 2 && W <= 7 : D == 3 && W <= 6)
 @inline blocked_adjoint(::SymKernel{W,H,NE,NO,T}, ::Val{D}) where {W,H,NE,NO,T,D} =
-  Val(Sys.ARCH === :x86_64 ? D == 2 && T === Float32 && W >= 5 : D == 2 ? !(T === Float32 && W <= 4) : D == 3 && W <= 7)
+  Val(Sys.ARCH === :x86_64 ? D == 2 && T === Float32 && 5 <= W <= 6 : D == 2 ? !(T === Float32 && W <= 4) : D == 3 && W <= 7)
 
 # Copy the tile at origin o with its halo into buf (the part inside the padded grid).
 function tile_copy!(buf, gp, o)
