@@ -9,6 +9,8 @@
 #
 # Options: --libs NFFT,FINUFFT  --dims 1,2  --tols 1e-4,1e-8  --T Float32  --threads 1,8
 #          --budget 0.1  --rounds 2 (ab)  --save (results/<machine>/<suite>.csv, for the docs)
+#          --final (refuse a tree with changes)  --stages (stage times of the NFFT.jl CPU rows)
+#          --calls-per-sync 10 (GPU throughput timing)  --fft FFTL,vendor (sigma on a GPU)
 
 include(joinpath(@__DIR__, "src", "Benchmarks.jl"))
 using .Benchmarks: Benchmarks, SUITES, SUITE_HELP, LIBS, run_tasks, write_csv, read_csv, compare,
@@ -19,12 +21,13 @@ function parse_opts(args)
   i = 1
   while i <= length(args)
     a = args[i]
-    if a == "--save"
-      o[:save] = true; i += 1; continue
+    if a in ("--save", "--final", "--stages")
+      o[Symbol(a[3:end])] = true; i += 1; continue
     elseif startswith(a, "--")
-      v = split(args[i+1], ","); k = Symbol(a[3:end])
-      o[k] = k in (:dims, :threads, :rounds) ? parse.(Int, v) : k in (:tols, :budget, :densities) ? parse.(Float64, v) :
-             String.(v)
+      v = split(args[i+1], ",")
+      k = Symbol(replace(a[3:end], "-" => "_"))
+      o[k] = k in (:dims, :threads, :rounds, :calls_per_sync) ? parse.(Int, v) :
+             k in (:tols, :budget, :densities) ? parse.(Float64, v) : String.(v)
       k == :budget && (o[k] = o[k][1])
       i += 2
     else
@@ -35,7 +38,7 @@ function parse_opts(args)
 end
 
 function save(results, suite, args, o)
-  meta = meta_info(suite, args)
+  meta = meta_info(suite, args, results)
   stamp = Dates.format(Benchmarks.now(), "yyyy-mm-dd_HHMMSS")
   file = write_csv(joinpath(ROOT, "out", "$stamp-$suite.csv"), results; meta)
   println("results: ", relpath(file, pwd()))
@@ -64,16 +67,19 @@ function main(args)
   if cmd == "list"
     println("suites:")
     for s in sort(collect(keys(SUITES)))
-      println("  ", rpad(s, 9), SUITE_HELP[s])
+      println("  ", rpad(s, 14), SUITE_HELP[s])
     end
     println("libraries: ", join(sort(collect(keys(LIBS))), ", "), ", NFFT@<git revision>")
   elseif cmd == "run"
     suite = get(pos, 2, "quick")
     rounds = get(o, :rounds, [suite == "lite" ? 2 : 1])[1]
-    t = @elapsed res = rounds == 1 ? run_tasks(SUITES[suite](o)) : Benchmarks.run_rounds(SUITES[suite](o), rounds)
+    tasks = Benchmarks.with_options(SUITES[suite](o), o)
+    Benchmarks.start_run(; final=get(o, :final, false), tasks)
+    t = @elapsed res = rounds == 1 ? run_tasks(tasks) : Benchmarks.run_rounds(tasks, rounds)
     save(res, suite, args, o)
     println("time: ", round(t, digits=1), " s")
   elseif cmd == "ab"
+    Benchmarks.start_run()
     rev = pos[2]; suite = get(pos, 3, "fast")
     o[:libs] = ["NFFT"]
     t = @elapsed (cur, old) = ab(rev, SUITES[suite](o); rounds=get(o, :rounds, [2])[1])

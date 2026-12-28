@@ -11,6 +11,8 @@ function plan(prob, tol)
 end
 trafo!(p, out, x) = mul!(out, p, x)
 adjoint!(p, out, y) = mul!(out, adjoint(p), y)
-params(p) = Dict{String,Any}("W" => 2p.params.m, "sigma" => p.params.σ)
+params(p) = Dict{String,Any}("W" => 2p.params.m, "sigma" => p.params.σ, "fft_backend" => "FFTW $(pkgversion(FFTW)) ESTIMATE")
 
-libinfo() = Dict{String,Any}("version" => string(pkgversion(NFFT)), "library" => dirname(dirname(pathof(NFFT))))
+libinfo() = Dict{String,Any}("version" => "NFFT.jl $(pkgversion(NFFT))", "library" => dirname(dirname(pathof(NFFT))),
+                             "build" => "Julia $(VERSION), FFTW.jl $(pkgversion(FFTW))")
+fft_backend(p) = "FFTW $(pkgversion(FFTW)) ESTIMATE"

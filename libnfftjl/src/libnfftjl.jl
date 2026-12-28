@@ -184,7 +184,7 @@ function create_plan(::Val{X}, ::Type{T}, N::NTuple{D,Int}, k, e, nthreads, L1, 
   W = e.W
   st, parallel = strategy(X, D, N, J, L1, L3, nthreads)
   φ = TableWindow(e.window isa KaiserBessel, W, e.β, e.e0)
-  with_width(W, T) do w
+  h::Int64 = with_width(W, T) do w
     kernel = make_kernel(φ, w, T)
     with_strategy(st) do s
       eng = make_engine(Val(X), s, T, k, N, e.σ, W, φ, kernel, nthreads, L1, L3, J, parallel)
@@ -195,6 +195,26 @@ function create_plan(::Val{X}, ::Type{T}, N::NTuple{D,Int}, k, e, nthreads, L1, 
       end
     end
   end
+  Ñ = X === :nfft || X === :rnfft ? grid_size(e.σ, N, W) :
+      grid_size(e.σ, NFFT.virtual_size(X === :nfct ? :cos : :sin, N), W)
+  set_info(h, info_text(W, Float64(e.σ), Ñ, STRATEGIES[st], nthreads))
+  h
+end
+
+# The parameters of each plan as text, for nfftjl_plan_info.
+const PLAN_INFO = Dict{Int64,String}()
+set_info(h::Int64, s::String) = (@lock REGISTRY_LOCK (PLAN_INFO[h] = s); nothing)
+get_info(h::Int64) = (@lock REGISTRY_LOCK get(PLAN_INFO, h, ""))::String
+function info_text(W::Int, σ::Float64, grid::NTuple{D,Int}, strategy::Symbol, nthreads::Int) where {D}
+  io = IOBuffer()
+  print(io, "W=", W); print(io, " sigma=", σ); print(io, " grid=")
+  for d in 1:D
+    d > 1 && print(io, "x")
+    print(io, grid[d])
+  end
+  print(io, " strategy=", strategy); print(io, " nthreads=", nthreads)
+  print(io, " julia_threads=", Threads.nthreads())
+  String(take!(io))
 end
 
 # f(registry, index) for the registry of plan h, which must be of transform X and element type T
@@ -320,8 +340,12 @@ end
 
 # The message of the last failed plan creation, for nfftjl_last_error.
 const LAST_ERROR = Ref("")
-Base.@ccallable function nfftjl_last_error(buf::Ptr{UInt8}, len::Csize_t)::Csize_t
-  m = codeunits(LAST_ERROR[])
+Base.@ccallable nfftjl_last_error(buf::Ptr{UInt8}, len::Csize_t)::Csize_t = write_string(LAST_ERROR[], buf, len)
+Base.@ccallable nfftjl_plan_info(h::Int64, buf::Ptr{UInt8}, len::Csize_t)::Csize_t = write_string(get_info(h), buf, len)
+
+# s as a zero-terminated string into buf (at most len bytes, truncated); returns the length of s.
+function write_string(s::String, buf::Ptr{UInt8}, len::Csize_t)
+  m = codeunits(s)
   n = min(length(m), Int(len) - 1)
   if n >= 0
     for i in 1:n
@@ -350,7 +374,9 @@ end
 
 function plan_destroy(h)
   try
-    first(unhandle(h)) == NNFFT_X ? nnfft_destroy(h) : destroy(h)
+    r = first(unhandle(h)) == NNFFT_X ? nnfft_destroy(h) : destroy(h)
+    r == 0 && @lock REGISTRY_LOCK delete!(PLAN_INFO, h)
+    r
   catch
     Cint(-1)
   end
@@ -414,18 +440,21 @@ function create_nnfft(::Type{T}, ::Val{D}, J::Int, kp::Ptr{Float64}, N::Int, yp:
   outer, e2, n, _ = NFFT.choose_nnfft(reltol, Y, K, N, J, T; Wmax=last(widths(T)))
   φ = TableWindow(outer.window isa KaiserBessel, outer.W, outer.β, outer.e0)
   ys, xs, pre, post = NFFT.nnfft_nodes(Val(D), kc, yc, y0, k0, K, outer, n, φ, nthreads)
-  with_width(outer.W, T) do w
+  h::Int64 = with_width(outer.W, T) do w
     spread = make_spread(T, ys, n, outer.W, φ, make_kernel(φ, w, T), nthreads)
     inner = create_plan(Val(:nfft), T, n, xs, e2, nthreads, 1, 1)
     eng = NNFFTEngine{typeof(spread),T,D}(spread, inner, Complex{T}.(pre), Complex{T}.(post), zeros(Complex{T}, n),
                                           Vector{Complex{T}}(undef, N), Vector{Complex{T}}(undef, J), L1, L3)
     reg = nnfft_registry(T, Val(D), w)
-    @lock REGISTRY_LOCK begin
+    hn = @lock REGISTRY_LOCK begin
       push!(reg, eng)
       Int64(length(reg)) << 32 | Int64(NNFFT_X) << 28 | Int64(1) << 24 | Int64(index(T, TS)) << 16 |
         Int64(D) << 8 | Int64(outer.W)
     end
+    set_info(hn, info_text(outer.W, Float64(outer.σ), n, :single, nthreads) * " inner: " * get_info(inner))
+    hn
   end
+  h
 end
 
 # f(registry, index) for NNFFT plan h of element type T, -1 for another plan

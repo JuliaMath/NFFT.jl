@@ -48,7 +48,7 @@ function BatchCore(k::AbstractMatrix, N::NTuple{D,Int}, Ñ::NTuple{D,Int}, W, φ
     F = nothing
     x, Nf, tdims = g, (Lp, N...), 2:D+1
   end
-  binned = binned === nothing ? Binned(k, Ñ, B, nthreads) : binned
+  binned = binned === nothing ? Binned(k, Ñ, B, nthreads; cell=default_cell(D)) : binned
   fwd = PassFFT(fft, x, Nf, Val(:fwd); nthreads, tdims)
   bwd = PassFFT(fft, x, Nf, Val(:bwd); nthreads, tdims)
   BatchCore{D,typeof(K),T,nodetype(binned),D + 1,CH,typeof(fwd),typeof(bwd),typeof(fft)}(L, N, Ñ, W, B, K, invphi, binned,
@@ -133,13 +133,13 @@ end
 
 function resample_b!(out, c::BatchCore{D,K,T,Tk,D1,CH}) where {D,K,T,Tk,D1,CH}
   b, L = c.binned, c.L
-  ntile = length(b.tileptr) - 1; next = Threads.Atomic{Int}(1)
-  tasks(min(length(c.bufs), ntile)) do it
+  units = TileUnits(b, b.order1, unit_limit(b, c.W, size(c.bufs[1], 2), length(c.bufs), TRAFO_UNIT))
+  next = Threads.Atomic{Int}(1)
+  tasks(min(length(c.bufs), length(units))) do it
     buf = c.bufs[it]
     fill!(buf, 0)
-    while (i = Threads.atomic_add!(next, 1)) <= ntile
-      t = b.order1[i]
-      r = b.tileptr[t]:b.tileptr[t+1]-1
+    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+      t, r = units[i]
       isempty(r) && continue
       o = b.origins[t]
       hi = min.(o .+ size(buf)[2:end], size(c.gp)[2:end])
@@ -180,11 +180,12 @@ end
 
 function resample_adjoint_b!(c::BatchCore{D,K,T,Tk,D1,CH}, vals) where {D,K,T,Tk,D1,CH}
   b, L = c.binned, c.L
-  ntile = length(b.tileptr) - 1; next = Threads.Atomic{Int}(1)
-  tasks(min(length(c.bufs), ntile)) do it
+  units = TileUnits(b, 1:length(b.order1), unit_limit(b, c.W, size(c.bufs[1], 2), length(c.bufs), ADJOINT_UNIT))
+  next = Threads.Atomic{Int}(1)
+  tasks(min(length(c.bufs), length(units))) do it
     buf = c.bufs[it]
-    while (t = Threads.atomic_add!(next, 1)) <= ntile
-      r = b.tileptr[t]:b.tileptr[t+1]-1
+    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+      t, r = units[i]
       isempty(r) && continue
       o = b.origins[t]
       fill!(buf, 0)

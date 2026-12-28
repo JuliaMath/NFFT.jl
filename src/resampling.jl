@@ -70,14 +70,13 @@ end
 direct_below(::SymKernel{W}, bufs::AbstractVector{<:AbstractArray{<:Any,D}}) where {W,D} = 4 * length(bufs[1]) ÷ W^D
 
 function resample!(out, gp, K::SymKernel{W}, b::Binned{D}, Ñ, bufs, cp=tile_copy!; direct=direct_below(K, bufs)) where {W,D}
-  ntile = length(b.tileptr) - 1
+  units = TileUnits(b, b.order1, unit_limit(b, W, size(bufs[1], 1), length(bufs), TRAFO_UNIT))
   next = Threads.Atomic{Int}(1)
-  tasks(min(length(bufs), ntile)) do it
+  tasks(min(length(bufs), length(units))) do it
     buf = bufs[it]
     fill!(buf, 0)
-    while (i = Threads.atomic_add!(next, 1)) <= ntile
-      t = b.order1[i]
-      r = b.tileptr[t]:b.tileptr[t+1]-1
+    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+      t, r = units[i]
       isempty(r) && continue
       if length(r) < direct
         g, o = gp, ntuple(_ -> 0, Val(D))
@@ -168,16 +167,16 @@ else
     }""", "entry"), Cvoid, Tuple{Int}, Int(pointer(a, i)))
 end
 
-# Adjoint resampling: each task takes the next tile, adds its nodes into a private zeroed buffer of
+# Adjoint resampling: each task takes the next tile (or part of one, see TileUnits), adds its nodes into a private zeroed buffer of
 # edge B+W+1 (it stays in L1/L2) and flushes it into the grid (ducc's scheme; checkerboard colouring
 # of tiles without buffers is slower because neighbouring tiles reload shared halo rows).
 function resample_adjoint_tiles!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L::TileLocks{D}, bufs, fl=flush!) where {W,D}
-  ntile = length(b.tileptr) - 1
+  units = TileUnits(b, 1:length(b.order1), unit_limit(b, W, size(bufs[1], 1), length(bufs), ADJOINT_UNIT))
   next = Threads.Atomic{Int}(1)
-  tasks(min(length(bufs), ntile)) do it
+  tasks(min(length(bufs), length(units))) do it
     buf = bufs[it]
-    while (t = Threads.atomic_add!(next, 1)) <= ntile
-      r = b.tileptr[t]:b.tileptr[t+1]-1
+    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+      t, r = units[i]
       isempty(r) && continue
       o = b.origins[t]
       fill!(buf, 0)
@@ -193,22 +192,19 @@ end
 # slices move to the front. Every grid point is flushed from (E/B)^(D−1) instead of (E/B)^D
 # buffers, E = B+W+1 (3D, W = 13: 37.6 → 29.4 ms).
 function resample_adjoint_slide!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L::TileLocks{D}, bufs, fl=flush!) where {W,D}
-  ntD = b.ntiles[D]; ncol = prod(Base.front(b.ntiles))
   ntasks = length(bufs); B = L.B
-  nseg = clamp(cld(8ntasks, ncol), 1, ntD); seglen = cld(ntD, nseg)   # 8 segments per task for balance
-  segs = [(c - 1) * ntD .+ (s:min(s + seglen - 1, ntD)) for c in 1:ncol for s in 1:seglen:ntD]
   E = size(bufs[1], 1)
+  segs = column_segments(b, W, E, B, ntasks)
   next = Threads.Atomic{Int}(1)
   tasks(min(ntasks, length(segs))) do it
     buf = bufs[it]
     S = E^(D - 1)
     while (si = Threads.atomic_add!(next, 1)) <= length(segs)
-      tiles = segs[si]
-      b.tileptr[last(tiles)+1] > b.tileptr[first(tiles)] || continue
+      tiles, nodes = segs[si]
       fill!(buf, 0)
       for t in tiles
         o = b.origins[t]
-        spread_nodes!(buf, K, b, vals, Ñ, o, b.tileptr[t]:b.tileptr[t+1]-1)
+        spread_nodes!(buf, K, b, vals, Ñ, o, intersect(b.tileptr[t]:b.tileptr[t+1]-1, nodes))
         if t == last(tiles)
           fl(gp, buf, o, L)
         else

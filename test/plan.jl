@@ -115,6 +115,15 @@ using FFTW
     e = first(NFFT.choose_kernels(1e-6, N, J, Float64))[1]
     NFFT.set_cost_model!(Array, Float64, nothing)
     @test e.σ <= 1.25   # the smallest grid (σ = 1.2 and 1.25 round to the same size)
+    # many nodes per mode: a narrower window on a grid beyond 2.5N, still within reltol
+    kd = rand(rng, 3, 40 * 8^3) .- 0.5; fd = randn(rng, ComplexF64, 8, 8, 8); vd = randn(rng, ComplexF64, size(kd, 2))
+    dense, few = (first(NFFT.choose_kernels(1e-8, (32, 32, 32), ρ * 32^3, Float64))[1] for ρ in (100, 1))
+    @test dense.σ > 2.5 && dense.W < few.W
+    p = plan_nfft(kd, (8, 8, 8); window=dense.window, W=dense.W, σ=dense.σ)
+    refd = NDFTPlan(kd, (8, 8, 8))
+    @test accuracy(p) <= 1e-8
+    @test relerr(p * fd, refd * fd) <= 1e-8
+    @test relerr(adjoint(p) * vd, adjoint(refd) * vd) <= 1e-8
     # Wmax (the C library's compiled widths): a narrower window on a larger grid that still reaches
     # reltol (3D Float32 at 1e-4: W = 9 without the bound), or an error
     k3 = rand(rng, 3, 60) .- 0.5; f3 = randn(rng, ComplexF32, 12, 9, 6); v3 = randn(rng, ComplexF32, 60)

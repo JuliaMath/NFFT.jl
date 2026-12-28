@@ -44,7 +44,7 @@ function RNFFTCore(k::AbstractMatrix, N::NTuple{D,Int}, Ñ::NTuple{D,Int}, W, φ
   Nh = N[1] ÷ 2 + 1
   invphi = invphi === nothing ? rnfft_invphi(φ, W, N, Ñ, T, nthreads) : invphi
   B = B === nothing ? default_tile(D, W) : B
-  binned = binned === nothing ? Binned(k, Ñ, B, nthreads) : binned
+  binned = binned === nothing ? Binned(k, Ñ, B, nthreads; cell=default_cell(D)) : binned
   gp = zeros(T, Ñ .+ W)
   g = interior(gp, halo(W))
   H = zeros(Complex{T}, Ñ[1] ÷ 2 + 1, Base.tail(Ñ)...)

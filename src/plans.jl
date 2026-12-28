@@ -86,7 +86,7 @@ const CALIBRATION_DENSITIES = (0.01, 0.1, 1, 10, 100)
 
 """
     NFFT.calibrate_cost(storage=Array; eltype=Float64, densities=(0.01, 0.1, 1, 10, 100), W=4:2:14,
-                        σ=(1.25, 1.5, 2.0, 2.5), dims=1:3, sizes=CALIBRATION_SIZES, nrep=3, set=true)
+                        σ=(1.25, 1.5, 2.0, 2.5, 4.0), dims=1:3, sizes=CALIBRATION_SIZES, nrep=3, set=true)
 
 Fit the cost model by which plans choose window width and oversampling to NFFTs timed on this
 machine: transform and adjoint for random nodes and every combination of the node density `J/|N|`,
@@ -101,7 +101,7 @@ The built-in models are fitted on an Apple M1 Max (CPU with 8 threads, GPU with 
 costs. The default sweep takes a few minutes; fewer densities, widths and sizes keep it short.
 """
 function calibrate_cost(S=Array; eltype::Type{T}=Float64, densities=CALIBRATION_DENSITIES, W=4:2:14,
-                        σ=(1.25, 1.5, 2.0, 2.5), dims=1:3, sizes=CALIBRATION_SIZES, nrep=3, set=true) where {T}
+                        σ=(1.25, 1.5, 2.0, 2.5, 4.0), dims=1:3, sizes=CALIBRATION_SIZES, nrep=3, set=true) where {T}
   coef = Dict{Int,Any}()
   for D in dims
     rows = vec(map(Iterators.product(densities, W, σ, sizes[D])) do (ρ, w, s, N)

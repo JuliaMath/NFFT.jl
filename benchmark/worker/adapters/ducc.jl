@@ -12,6 +12,7 @@ function plan(prob, tol)
   Ducc0.Nufft.make_plan(prob.k, prob.N; epsilon=tol, nthreads=Threads.nthreads(), periodicity=1.0,
                         fft_order=false)
 end
+params(p) = Dict{String,Any}("fft_backend" => "ducc's own FFT")
 function trafo!(p, out, x)
   if ndims(out) == 1
     Ducc0.Nufft.u2nu_planned!(p, x, out; forward=true)
@@ -47,4 +48,13 @@ function reported(prob, tol)
   Dict{String,Any}("rep_W" => W, "rep_W_adj" => W, "rep_grid" => grid, "rep_grid_adj" => grid)
 end
 
-libinfo() = Dict{String,Any}("version" => string(pkgversion(Ducc0)), "library" => ducc0_jll.libducc_julia_path)
+# The library itself: the ducc0_jll release, or a local build with the version of its source tree.
+function libinfo()
+  lib = ducc0_jll.libducc_julia_path
+  src, build = build_of(lib)
+  pyproject = joinpath(src, "pyproject.toml")
+  m = isfile(pyproject) ? match(r"^version = \"([^\"]+)\""m, read(pyproject, String)) : nothing
+  version = isempty(src) ? "ducc0_jll $(pkgversion(ducc0_jll))" : "ducc0 " * (m === nothing ? "?" : m[1])
+  Dict{String,Any}("version" => version, "wrapper" => "Ducc0.jl $(pkgversion(Ducc0))", "library" => lib,
+                   "build" => build)
+end

@@ -149,7 +149,7 @@ function RealCore{S}(k::AbstractMatrix, N::NTuple{D,Int}, Ñv::NTuple{D,Int}, W,
   gp = zeros(T, (Ñ .+ 1) .+ W)
   F = zeros(T, size(stored(gp, h, Ñ, Val(S))))
   passes = r2r_passes(T, F, Ñ, N, fft, nthreads)
-  RealCore{S,D,typeof(K),T,eltype(k),eltype(passes),typeof(fft)}(N, Ñ, W, B, K, cfwd, cadj, Binned(k, Ñv, B, nthreads), gp, F,
+  RealCore{S,D,typeof(K),T,eltype(k),eltype(passes),typeof(fft)}(N, Ñ, W, B, K, cfwd, cadj, Binned(k, Ñv, B, nthreads; cell=default_cell(D)), gp, F,
     passes, TileLocks(size(gp), B), task_buffers(T, ntuple(_ -> B + W + 1, D), nthreads), fft, nthreads)
 end
 

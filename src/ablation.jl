@@ -1,9 +1,10 @@
 # Ablation switches of the CPU NFFT core, for measurements only (not API). Each replaces one
 # technique of the default by the alternative another library uses, at the same window, W, σ and
 # grid. `ablate!(; kwargs...)` sets them for plans created afterwards (single NFFT plans without
-# batch dimensions, `FFTWBackend`); `ablate!()` restores the default. A plan created with a switch
-# set holds an `AblatedCore`, which runs its own copies of the resampling loops (below), so the
-# default core and its transforms are untouched.
+# batch dimensions; the `fft` variants other than `:passes` need `FFTWBackend`, the other switches
+# work with every CPU backend); `ablate!()` restores the default. A plan created with a switch other
+# than `stagetasks` set holds an `AblatedCore`, which runs its own copies of the resampling loops
+# (below), so the default core and its transforms are untouched.
 #
 # * `fft`: `:passes` (default: pruned per-dimension passes, threaded by NFFT.jl), `:full` (one
 #   multidimensional FFTW plan of the whole grid with FFTW's threads), `:unpruned` (per-dimension
@@ -26,15 +27,20 @@
 # * `coords`: `:sorted` (default: node coordinates copied in tile order at plan time),
 #   `:permutation` (read from the node matrix through the permutation)
 # * `rowdot2`: `true` (default: two FMA chains per row in 2D/3D from W = 8), `false` (one chain)
-# * `prefetch`: `true` (default: the value 16 nodes ahead prefetched in the adjoint), `false`
+# * `prefetch`: `true` (default: the output 6 nodes ahead prefetched for writing in the trafo, the
+#   value 16 nodes ahead in the adjoint), `false` (neither)
 # * `slide`: `true` (default: sliding buffer of the 3D adjoint), `false` (one flush per tile)
 # * `schedule`: `:dynamic` (default: each task takes the next tile from a shared counter),
 #   `:chunks` (the tiles with dimension 1 fastest, split into one contiguous chunk per task)
 # * `bufs`: `:pertask` (default: one private buffer per task), `:pertile` (one buffer per tile,
 #   allocated with the plan)
+# * `stagetasks`: `:limited` (default: small transforms run each stage on fewer tasks, see
+#   `stage_tasks`), `:all` (every stage on all threads); changes the default core, no AblatedCore
+# * `ablated`: `false` (default), `true` (an AblatedCore even with every other switch at its default:
+#   the control that times the copies of the loops against the default core)
 const ABLATION_DEFAULT = (fft=:passes, interp=:auto, halo=true, wrap=:copy, flush=:tilelocks, window=:evenodd,
                           coords=:sorted, rowdot2=true, prefetch=true, slide=true, schedule=:dynamic,
-                          bufs=:pertask)
+                          bufs=:pertask, stagetasks=:limited, ablated=false)
 const ABLATION = Ref(ABLATION_DEFAULT)
 
 function ablate!(; kwargs...)
@@ -47,8 +53,9 @@ function ablate!(; kwargs...)
   a.coords in (:sorted, :permutation) || throw(ArgumentError("coords = $(a.coords)"))
   a.schedule in (:dynamic, :chunks) || throw(ArgumentError("schedule = $(a.schedule)"))
   a.bufs in (:pertask, :pertile) || throw(ArgumentError("bufs = $(a.bufs)"))
-  all(s -> s isa Bool, (a.halo, a.rowdot2, a.prefetch, a.slide)) ||
-    throw(ArgumentError("halo, rowdot2, prefetch and slide are Bool"))
+  a.stagetasks in (:limited, :all) || throw(ArgumentError("stagetasks = $(a.stagetasks)"))
+  all(s -> s isa Bool, (a.halo, a.rowdot2, a.prefetch, a.slide, a.ablated)) ||
+    throw(ArgumentError("halo, rowdot2, prefetch, slide and ablated are Bool"))
   a.interp === :global && !a.halo && throw(ArgumentError("interp = :global needs the halo"))
   a.wrap in (:copy, :index) || throw(ArgumentError("wrap = $(a.wrap)"))
   a.wrap === :index && a.halo && throw(ArgumentError("wrap = :index needs halo = false"))
@@ -67,8 +74,12 @@ struct AblatedCore{C<:NFFTCore,S<:NamedTuple,K,X,B}
   lock::ReentrantLock
 end
 
+# Whether the switches need an AblatedCore (`stagetasks` acts in `stage_tasks` on the default core).
+needs_ablated_core(a) = a.ablated || merge(a, (stagetasks=:limited,)) !== ABLATION_DEFAULT
+
 function ablated_core(c::NFFTCore{D,KS,T}, k, a=ABLATION[]) where {D,KS,T}
-  c.fft isa FFTWBackend || throw(ArgumentError("the ablation switches need FFTWBackend"))
+  a.fft === :passes || c.fft isa FFTWBackend ||
+    throw(ArgumentError("the ablation switch fft = $(a.fft) needs FFTWBackend"))
   if a.fft !== :passes
     g = interior(c.gp, halo(c.W), c.Ñ)
     c = NFFTCore(c.N, c.Ñ, c.W, c.B, c.kernel, c.invphi, c.binned, c.gp, c.zruns,
@@ -201,16 +212,16 @@ function trafo_core!(out, a::AblatedCore, f)
   end
   @stage :resampling begin
     rb = resampling_bufs(c)
-    sched = Val(s.schedule)
+    sched = Val(s.schedule); pf = Val(s.prefetch)
     node = s.rowdot2 ? resample_node : resample_node1
     if s.wrap === :index
-      ab_resample_wrap!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, h[1], length(rb), node, sched)
+      ab_resample_wrap!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, h[1], rb, node, sched, pf)
     elseif s.interp === :global
-      ab_resample_global!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, length(rb), node, sched)
+      ab_resample_global!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, rb, node, sched, pf)
     else
       cp = s.halo ? tile_copy! : WrapCopy(h[1], c.Ñ)
       direct = s.interp === :auto && s.halo ? direct_below(c.kernel, rb) : 0
-      ab_resample!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, rb, a.tilebufs, cp, node, sched, direct)
+      ab_resample!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, rb, a.tilebufs, cp, node, sched, direct, pf)
     end
   end
   out
@@ -242,11 +253,18 @@ function adjoint_core!(f, a::AblatedCore, vals)
   f
 end
 
-# resample! of resampling.jl with the kernel K, the coordinates xs, the copy cp, the node function
-# and the schedule as arguments.
-function ab_resample!(out, gp, K, xs, b::Binned{D}, Ñ, bufs, tb, cp, node::F, sched, direct) where {D,F}
-  foreach_tile(it -> tb === nothing && fill!(bufs[it], 0), b.order1, length(bufs), sched) do it, t
-    r = b.tileptr[t]:b.tileptr[t+1]-1
+support_width(::Union{SymKernel{W},FullKernel{W}}) where {W} = W
+
+# The units of the default loops; whole tiles with :chunks and with one buffer per tile, which two tasks
+# must not share.
+ab_units(b, order, K, bufs, tb, sched, c) =
+  TileUnits(b, order, tb === nothing && sched === Val(:dynamic) ?
+                      unit_limit(b, support_width(K), size(bufs[1], 1), length(bufs), c) : typemax(Int))
+
+# resample! of resampling.jl with the kernel K, the coordinates xs, the copy cp, the node function,
+# the schedule and the prefetch as arguments.
+function ab_resample!(out, gp, K, xs, b::Binned{D}, Ñ, bufs, tb, cp, node::F, sched, direct, ::Val{pf}) where {D,F,pf}
+  foreach_tile(it -> tb === nothing && fill!(bufs[it], 0), ab_units(b, b.order1, K, bufs, tb, sched, TRAFO_UNIT), length(bufs), sched) do it, (t, r)
     isempty(r) && return
     if length(r) < direct
       g, o = gp, ntuple(_ -> 0, Val(D))
@@ -256,6 +274,7 @@ function ab_resample!(out, gp, K, xs, b::Binned{D}, Ñ, bufs, tb, cp, node::F, s
       cp(g, gp, o)
     end
     @inbounds for q in r
+      pf && q + 6 <= last(r) && prefetch_w(out, b.perm[q + 6])
       sw = map(@inline((x, n) -> support(K, x, n)), xs[q], Ñ)
       out[b.perm[q]] = node(g, map(first, sw) .- o, map(last, sw))
     end
@@ -265,9 +284,10 @@ end
 
 # Interpolation from the padded grid itself, tiles taken as in `ab_resample!` (FINUFFT and NFFT3
 # read the global grid; here without index wrapping, thanks to the halo).
-function ab_resample_global!(out, gp, K, xs, b::Binned{D}, Ñ, ntasks, node::F, sched) where {D,F}
-  foreach_tile(_ -> nothing, b.order1, ntasks, sched) do it, t
-    @inbounds for q in b.tileptr[t]:b.tileptr[t+1]-1
+function ab_resample_global!(out, gp, K, xs, b::Binned{D}, Ñ, bufs, node::F, sched, ::Val{pf}) where {D,F,pf}
+  foreach_tile(_ -> nothing, ab_units(b, b.order1, K, bufs, nothing, sched, TRAFO_UNIT), length(bufs), sched) do it, (t, r)
+    @inbounds for q in r
+      pf && q + 6 <= last(r) && prefetch_w(out, b.perm[q + 6])
       sw = map(@inline((x, n) -> support(K, x, n)), xs[q], Ñ)
       out[b.perm[q]] = node(gp, map(first, sw), map(last, sw))
     end
@@ -278,9 +298,10 @@ end
 # Interpolation from the padded grid without its halo (FINUFFT, NFFT3): a node whose support lies
 # inside the interior reads it directly, the others through per-dimension lists of wrapped indices
 # (FINUFFT's interp_*_wrap). Tiles taken as in `ab_resample!`.
-function ab_resample_wrap!(out, gp, K, xs, b::Binned{D}, Ñ, h1, ntasks, node::F, sched) where {D,F}
-  foreach_tile(_ -> nothing, b.order1, ntasks, sched) do it, t
-    @inbounds for q in b.tileptr[t]:b.tileptr[t+1]-1
+function ab_resample_wrap!(out, gp, K, xs, b::Binned{D}, Ñ, h1, bufs, node::F, sched, ::Val{pf}) where {D,F,pf}
+  foreach_tile(_ -> nothing, ab_units(b, b.order1, K, bufs, nothing, sched, TRAFO_UNIT), length(bufs), sched) do it, (t, r)
+    @inbounds for q in r
+      pf && q + 6 <= last(r) && prefetch_w(out, b.perm[q + 6])
       sw = map(@inline((x, n) -> support(K, x, n)), xs[q], Ñ)
       off = map(first, sw); ws = map(last, sw)
       out[b.perm[q]] = all(map((o, n, w) -> o >= h1 && o + length(w) <= h1 + n, off, Ñ, ws)) ?
@@ -324,8 +345,7 @@ end
 # (dimension 1 fastest, as NFFT.jl 0.14), otherwise in tile order as the default.
 function ab_resample_adjoint_tiles!(gp, K, xs, b::Binned{D}, vals, Ñ, L, bufs, tb, fl::F, pf, sched) where {D,F}
   order = sched === Val(:chunks) ? b.order1 : (1:length(b.tileptr)-1)
-  foreach_tile(_ -> nothing, order, length(bufs), sched) do it, t
-    r = b.tileptr[t]:b.tileptr[t+1]-1
+  foreach_tile(_ -> nothing, ab_units(b, order, K, bufs, tb, sched, ADJOINT_UNIT), length(bufs), sched) do it, (t, r)
     isempty(r) && return
     buf = tilebuf(bufs, tb, it, t)
     o = b.origins[t]
@@ -338,19 +358,16 @@ end
 
 # resample_adjoint_slide! of resampling.jl (per-tile buffers: that of the first tile of a segment).
 function ab_resample_adjoint_slide!(gp, K, xs, b::Binned{D}, vals, Ñ, L, bufs, tb, fl::F, pf, sched) where {D,F}
-  ntD = b.ntiles[D]; ncol = prod(Base.front(b.ntiles))
   ntasks = length(bufs); B = L.B
-  nseg = clamp(cld(8ntasks, ncol), 1, ntD); seglen = cld(ntD, nseg)
-  segs = [(c - 1) * ntD .+ (s:min(s + seglen - 1, ntD)) for c in 1:ncol for s in 1:seglen:ntD]
   E = size(bufs[1], 1)
+  segs = column_segments(b, support_width(K), E, B, ntasks; split=tb === nothing)
   S = E^(D - 1)
-  foreach_tile(_ -> nothing, segs, ntasks, sched) do it, tiles
-    b.tileptr[last(tiles)+1] > b.tileptr[first(tiles)] || return
+  foreach_tile(_ -> nothing, segs, ntasks, sched) do it, (tiles, nodes)
     buf = tilebuf(bufs, tb, it, first(tiles))
     fill!(buf, 0)
     for t in tiles
       o = b.origins[t]
-      ab_spread_nodes!(buf, K, xs, b, vals, Ñ, o, b.tileptr[t]:b.tileptr[t+1]-1, pf)
+      ab_spread_nodes!(buf, K, xs, b, vals, Ñ, o, intersect(b.tileptr[t]:b.tileptr[t+1]-1, nodes), pf)
       if t == last(tiles)
         fl(gp, buf, o, L)
       else

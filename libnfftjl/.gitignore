@@ -2,6 +2,7 @@ build/
 jc/Manifest.toml
 Manifest.toml
 test/test
+bench/bench
 build.log
 examples/getting_started
 examples/batch

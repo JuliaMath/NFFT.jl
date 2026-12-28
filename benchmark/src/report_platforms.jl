@@ -278,14 +278,14 @@ function devices()
 end
 
 # D. Delivered error against the requested tolerance (suite `contract`): the largest error over
-# the dimensions and over direct and adjoint transform, per library and precision
+# the dimensions and over direct and adjoint transform, per library and precision, for random data
 function contract()
   _, rows = load("contract"; machine=MACHINE)
   isempty(rows) && return
   libs = filter(l -> any(r -> r["lib"] == l, rows), ["NFFT", "FINUFFT", "ducc", "NonuniformFFTs", "NFFT 0.14"])
   fig = Figure(size=(900, 420)); axes = Axis[]
   for (j, (nodes, title)) in enumerate((("uniform", "uniformly random nodes"), ("cartesian", "nodes on a regular lattice")))
-    rn = filter(r -> r["nodes"] == nodes && r["err_trafo"] isa Real, rows)
+    rn = filter(r -> r["nodes"] == nodes && get(r, "data", "random") == "random" && r["err_trafo"] isa Real, rows)
     ax = Axis(fig[1, j]; LOGX_EXP..., yscale=log10, yticks=exp_ticks, ytickformat=exp_format, xreversed=true,
               title, xlabel="requested tolerance", ylabel=j == 1 ? "delivered error (largest over D, direct, adjoint)" : "")
     push!(axes, ax)

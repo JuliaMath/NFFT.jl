@@ -57,7 +57,7 @@ data: in `Float32`, ``k \tilde N`` would be off by about ``10^{-2}`` grid points
 ![Adjoint resampling with tile buffers](./assets/nfft_tiles.svg)
 
 At plan time the nodes are sorted into tiles of the grid by a parallel counting sort. A transform
-processes the grid tile by tile, and every task takes the next tile from a shared counter:
+processes the grid tile by tile, and every task takes the next unit of work, usually a tile, from a shared counter:
 
 - **Resampling** (grid to nodes): the task copies the tile with its halo into a private buffer and
   computes the values of the tile's nodes from it. Reading from the compact copy instead of the
@@ -70,14 +70,19 @@ processes the grid tile by tile, and every task takes the next tile from a share
   touches, one lock at a time. In 3D the buffer slides through a column of tiles and adds only the
   slices that the next tile no longer touches.
 
+With radial or clustered nodes a few tiles hold much of the work, and tasks that are done would wait
+for them. A tile with more than about an eighth of a task's share of the nodes is therefore split into
+several units, and the columns in 3D are cut by the work in them, not by their length.
+
 Each node is handled exactly once, by one task, and no two tasks write to the same memory at the
 same time.
 
 The tile edge ``B`` balances the two: the resampling wants small tiles (buffers in the cache), the
 adjoint resampling large ones (zeroing and adding back ``(B + W + 1)^D`` buffer points per tile).
-In 3D the best edge also depends on how many nodes fall into a tile, so the plan chooses it from
-``W`` and the nodes per grid point ``J/|\tilde{\bm{N}}|``: smaller tiles for dense nodes, larger ones
-for sparse nodes (measured on an M1 Max; `tilesize` overrides it).
+In 3D the nodes of a tile are also sorted by cells of ``4^3`` grid points, as in ducc: consecutive nodes
+then touch mostly the same part of the buffer, which stays in the L1 cache although the whole buffer does
+not fit. The sort is part of the plan and costs less than one transform saves in typical cases
+(measured on an M1 Max; `tilesize` overrides the edge).
 
 ## Tasks per stage
 
@@ -157,7 +162,7 @@ transform of the outer window. Both node sets are first centred, which turns int
 The spacing ``h = 1/(2\sigma_1 K)`` keeps the targets inside the band where the division is well
 conditioned; the grid is large enough that the spreading never wraps around. With ``Y_d`` and
 ``K_d`` the half-widths of sources and targets, the inner NFFT has about ``4\sigma_1 Y_d K_d`` modes
-per dimension (``\sigma_1`` between 1.2 and 2.5): the cost follows the extent of the data, not the
+per dimension (``\sigma_1`` between 1.2 and 4): the cost follows the extent of the data, not the
 number of points. The error of the inner
 NFFT is amplified by at most ``A = \hat\varphi(0)/\hat\varphi(1/(2\sigma_1))``, so the plan chooses
 the outer window and the inner NFFT together, at the lowest predicted cost for the requested
@@ -211,7 +216,8 @@ Two internal tools (not part of the API, for measurements only) take the impleme
   (sorting the nodes at plan time, zeroing, correction, FFT, halo, resampling) in `NFFT.STAGE_TIMES`.
 - **Ablation switches.** `NFFT.ablate!(; switches...)` replaces one technique of the default by the
   alternative another library uses, at the same window, ``W``, ``\sigma`` and grid, for plans
-  created afterwards (single NFFT plans, `FFTWBackend`); `NFFT.ablate!()` restores the default.
+  created afterwards (single NFFT plans; the `fft` variants need `FFTWBackend`, the other switches
+  work with every CPU backend); `NFFT.ablate!()` restores the default.
   Such a plan runs its own copies of the resampling loops, so the default path is untouched. The
   switches: `fft` (one multidimensional FFTW plan, unpruned passes, or the pruned boxes with FFTW's
   threads), `interp` (always copy the tile, or always read the grid), `halo = false` (no halo; the
@@ -220,8 +226,11 @@ Two internal tools (not part of the API, for measurements only) take the impleme
   lock, a `ReentrantLock`, or atomic additions instead of the tile locks), `window` (a Horner chain
   per piece instead of the even/odd evaluation), `coords` (node coordinates read through the
   sorting permutation instead of a sorted copy), `rowdot2`, `prefetch`, `slide` (no sliding buffer
-  in 3D), `schedule` (contiguous chunks of tiles instead of a shared counter) and `bufs` (one buffer
-  per tile instead of per task). The list with the details is in `src/ablation.jl`.
+  in 3D), `schedule` (contiguous chunks of tiles instead of a shared counter), `bufs` (one buffer
+  per tile instead of per task) and `stagetasks = :all` (every stage of a small transform on all
+  threads instead of the number `stage_tasks` estimates); `ablated = true` makes the copies of the
+  loops run with every switch at its default, the control. The list with the details is in
+  `src/ablation.jl`.
 
 The benchmark suite (`benchmark/README.md`) uses them with other libraries' parameters: the suite
 `decomposition` runs NFFT.jl with the window, ``W`` and grid that FINUFFT, ducc, NonuniformFFTs.jl,

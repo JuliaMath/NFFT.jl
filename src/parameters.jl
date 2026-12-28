@@ -1,9 +1,9 @@
 # Parameter choice: window, width W, oversampling σ and the window's shape parameters from a
 # table of optimised kernels, by predicted error and a fitted cost model.
 #
-# data/kernel_table.csv: for each window family, W = 4…16 and σ = 1.20:0.05:2.50 the shape
-# parameters that minimise the worst-mode aliasing estimate max_ξ √(Σ_{r≠0} φ̂(ξ+r)²)/|φ̂(ξ)| (est_max),
-# the RMS of that ratio over the kept modes (est_rms, the error for random nodes), the alias sum
+# data/kernel_table.csv: for each window family, W = 4…16 and σ = 1.20:0.05:2.50 and 2.75:0.25:4 the
+# shape parameters that minimise the worst-mode aliasing estimate max_ξ √(Σ_{r≠0} φ̂(ξ+r)²)/|φ̂(ξ)|
+# (est_max), the RMS of that ratio over the kept modes (est_rms, the error for random nodes), the alias sum
 # est_wc = max_ξ Σ_{r≠0} |φ̂(ξ+r)|/|φ̂(ξ)| over |r| ≤ 6, and the bound for any nodes
 # est_sup = max_{ξ,t} |Σ_l φ(t−l) e^{2πiξ(t−l)}/φ̂(ξ) − 1|, the error of the single mode ξ at a node
 # with fractional grid offset t (nodes at one offset, as in Cartesian sampling, add the aliases of a
@@ -11,6 +11,8 @@
 # window, correction factors), so it holds for the window as evaluated; est_wc overestimates by the
 # triangle inequality (est_sup = 0.56–1 of it) and misses the alias tail where φ̂ decays slowly (up
 # to 1.5×; at W = 15, 16 the polynomial's error makes est_sup ≈ 7e-14 against est_wc ≈ 1.5e-14).
+# The entries beyond σ = 2.5 serve dense nodes: the FFT is then cheap against the resampling, and the
+# larger grid saves one or two points of W (3D, 1e-8, 100 nodes per mode: W = 8 on 4N instead of 9 on 2.5N).
 # Computed in the refactoring workspace (bench/micro/kernel_opt.jl, kernel_wc.jl, kernel_sup.jl).
 # The kernel family with a free exponent and the per-(W, σ) optimisation follow ducc (Arras et al.,
 # A&A 646, A58, 2021); the table itself is independent of ducc's.
@@ -35,7 +37,9 @@ function amplification(window, W, σ, β, e0)
   φ̂(0.0) / φ̂(1 / (2σ))
 end
 
-const KERNEL_TABLE = let lines = readlines(joinpath(@__DIR__, "..", "data", "kernel_table.csv"))[2:end]
+const KERNEL_TABLE_PATH = joinpath(@__DIR__, "..", "data", "kernel_table.csv")
+include_dependency(KERNEL_TABLE_PATH)    # the table is read during precompilation
+const KERNEL_TABLE = let lines = readlines(KERNEL_TABLE_PATH)[2:end]
   map(split.(lines, ",")) do v
     w = table_window(v[1]); W = parse(Int, v[2]); σ = parse(Float64, v[3])
     β = parse(Float64, v[4]); e0 = parse(Float64, v[5])
@@ -51,11 +55,13 @@ end
 # taps in 1D) + b·M·log2(M) (FFT of the oversampled grid, M = Ñ^D) + c (fixed costs: tasks, small
 # loops), all nonnegative. Fitted by `calibrate_cost` on an M1 Max with 8 threads, Float64, over the
 # node densities J/N = 0.01…100, W = 4:2:14, σ = 1.25…2.5, two sizes per dimension, grids from
-# {2, 3, 5}: model/measured median 0.97–0.98, 5–95 % quantiles 0.40–1.31. Per tap a = 0.43 ns (1D),
-# 0.057 ns (2D), 0.053 ns (3D); b = 0.17–0.21 ns; c = 0.4–0.7 ms.
+# {2, 3, 5}: model/measured median 0.97–0.98, 5–95 % quantiles 0.40–1.31; 3D over J/N = 0.1…100,
+# W = 4…11, σ = 1.25…4: 1.00, 0.83–1.11, the kernel chosen takes on average 0.4 % (at most 11 %) longer
+# than the fastest one of that sweep. Per tap a = 0.43 ns (1D), 0.057 ns (2D), 0.046 ns (3D);
+# b = 0.10–0.21 ns; c = 0.4–0.6 ms.
 const COST_COEF = Dict(1 => [4.30e-07, 0.0, 2.14e-07, 0.403],
                        2 => [5.72e-08, 8.09e-07, 1.73e-07, 0.440],
-                       3 => [5.30e-08, 1.44e-06, 2.08e-07, 0.719])
+                       3 => [4.64e-08, 1.51e-06, 1.01e-07, 0.565])
 
 cost_terms(::Type{<:Array}, D, W, M, J, T) = (J * W^D, J * W, M * log2(M), 1.0)
 default_cost(::Type{<:Array}, T) = COST_COEF
