@@ -339,8 +339,23 @@ end
 
 # `fl` flushes a buffer into the grid (the ablation switches replace it).
 resample_adjoint!(gp, K, b::Binned{D}, vals, Ñ, L, bufs, fl=flush!) where {D} =
+  D >= 3 && length(bufs) == 1 && adjoint_on_grid(K, b, bufs[1]) ? resample_adjoint_grid!(gp, K, b, vals, Ñ) :
   D >= 3 ? resample_adjoint_slide!(gp, K, b, vals, Ñ, L, bufs, fl) :
            resample_adjoint_tiles!(gp, K, b, vals, Ñ, L, bufs, fl)
+
+# One task needs no buffers against races, and in 3D adding the nodes to the padded grid directly takes 0.3-0.6 of the
+# time of the buffers with 20-120 nodes per tile and 0.65-0.95 with 500-1200 (M1 Max, EPYC 7702). With many nodes the
+# buffer wins for grids whose strides conflict in the cache (W = 9 on 54³: up to 1.5 times). In 2D it wins on the EPYC.
+adjoint_on_grid(::SymKernel{W}, b::Binned{D}, buf) where {W,D} =
+  length(b.perm) * W^D < 16 * length(buf) * length(b.origins)
+
+# Tiles in the order of the grid in memory.
+function resample_adjoint_grid!(gp, K, b::Binned{D}, vals, Ñ) where {D}
+  for t in b.order1
+    spread_nodes!(gp, K, b, vals, Ñ, ntuple(_ -> 0, Val(D)), b.tileptr[t]:b.tileptr[t+1]-1)
+  end
+  gp
+end
 
 # Halo of the padded grid, h = halo(W): fill it periodically from the interior before resampling,
 # fold it back onto the interior after the adjoint resampling. One dimension after the other (this

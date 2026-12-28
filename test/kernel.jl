@@ -40,3 +40,19 @@ end
     end
   end
 end
+
+# One task: the 3D adjoint with few nodes per tile adds to the grid directly, with many through the buffer. Nodes on the seam.
+@testset "Adjoint on the grid" begin
+  rng = Xoshiro(8); N = (20, 24, 18)
+  for T in (Float32, Float64), (J, direct) in ((300, true), (60_000, false))
+    k = rand(rng, T, 3, J) .- T(0.5); k[:, 1] .= -T(0.5); k[:, 2] .= prevfloat(T(0.5))
+    c = NFFT.plan_nfft(NFFT.NFFTBackend(), k, N; W=7, σ=1.5, reltol=T(1e-3), eltype=T, nthreads=1).core
+    @test NFFT.adjoint_on_grid(c.kernel, c.binned, c.bufs[1]) == direct
+    v = randn(rng, Complex{T}, J); g = [fill!(similar(c.gp), 0) for _ in 1:3]
+    NFFT.resample_adjoint!(g[1], c.kernel, c.binned, v, c.Ñ, c.locks, c.bufs)
+    NFFT.resample_adjoint_slide!(g[2], c.kernel, c.binned, v, c.Ñ, c.locks, c.bufs)
+    NFFT.resample_adjoint_grid!(g[3], c.kernel, c.binned, v, c.Ñ)
+    @test g[1] ≈ g[2] rtol = 20eps(T)
+    @test g[3] ≈ g[2] rtol = 20eps(T)
+  end
+end

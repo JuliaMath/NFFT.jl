@@ -69,7 +69,8 @@ neighbouring tiles share grid points in the cache of its core, and then from the
   buffer of edge ``B + W + 1``, which stays in the L1 or L2 cache, and then adds the buffer to the
   grid. Neighbouring buffers overlap, so this addition takes a lock for each tile of the grid it
   touches, one lock at a time. In 3D the buffer slides through a column of tiles and adds only the
-  slices that the next tile no longer touches.
+  slices that the next tile no longer touches. On one thread a 3D transform with few nodes per tile
+  adds the nodes to the grid directly.
 
 With radial or clustered nodes a few tiles hold much of the work, and tasks that are done would wait
 for them. A tile with more than about an eighth of a task's share of the nodes is therefore split into
