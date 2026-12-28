@@ -4,16 +4,22 @@
 # Base.Cartesian code, and generic in D).
 
 @inline function resample_node(g::AbstractArray{C,D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {C,D,W,T}
+  # The first H points of a row and the rest in two loops, faster for W > 8 than one. One loop for W = 16 in Float32 is
+  # faster on x86, but on ARM LLVM (Julia 1.13) aborts the process on it under --check-bounds=yes, the default of Pkg.test.
+  H = W == 16 && T === Float32 && Sys.ARCH === :x86_64 ? 16 : 8
   s = zero(C)
   @inbounds for It in CartesianIndices(ntuple(_ -> Base.OneTo(W), Val(D - 1)))
     wt = prod(ntuple(d -> ws[d+1][It[d]], Val(D - 1)); init=one(T))
     jt = Base.tail(off) .+ Tuple(It)
-    acc = zero(C)
-    @simd for i in 1:W
-      # @inbounds on the statement itself: on the outer loop it does not reach into @simd
-      @inbounds acc += ws[1][i] * g[off[1]+i, jt...]
+    a = zero(C); b = zero(C)
+    # @inbounds on the statements themselves: on the outer loop it does not reach into @simd
+    @simd for i in 1:min(W, H)
+      @inbounds a += ws[1][i] * g[off[1]+i, jt...]
     end
-    s += wt * acc
+    @simd for i in H+1:W
+      @inbounds b += ws[1][i] * g[off[1]+i, jt...]
+    end
+    s += wt * (a + b)
   end
   s
 end
