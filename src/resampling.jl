@@ -165,7 +165,7 @@ end
 direct_below(::SymKernel{W}, bufs::AbstractVector{<:AbstractArray{<:Any,D}}) where {W,D} =
   (D >= 3 && W >= 8 ? 16 : 4) * length(bufs[1]) ÷ W^D
 
-# CP: Julia does not specialise on a function that is only passed on.
+# CP, and FL below: Julia does not specialise on a function that is only passed on.
 function resample!(out, gp, K::SymKernel{W}, b::Binned{D}, Ñ, bufs, cp::CP=tile_copy!; direct=direct_below(K, bufs)) where {W,D,CP}
   # in 3D in the order of the grid in memory: up to 1.1 times faster than in the order of the nodes
   units = TileUnits(b, D >= 3 ? b.order1 : 1:length(b.origins), unit_limit(b, W, size(bufs[1], 1), length(bufs), TRAFO_UNIT))
@@ -276,7 +276,7 @@ end
 # Adjoint resampling: each task takes the next tile (or part of one, see TileUnits), adds its nodes into a private zeroed buffer of
 # edge B+W+1 (it stays in L1/L2) and flushes it into the grid (ducc's scheme; checkerboard colouring
 # of tiles without buffers is slower because neighbouring tiles reload shared halo rows).
-function resample_adjoint_tiles!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L::TileLocks{D}, bufs, fl=flush!) where {W,D}
+function resample_adjoint_tiles!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L::TileLocks{D}, bufs, fl::FL=flush!) where {W,D,FL}
   units = TileUnits(b, 1:length(b.order1), unit_limit(b, W, size(bufs[1], 1), length(bufs), ADJOINT_UNIT))
   nt = min(length(bufs), length(units))
   work = WorkRanges(length(units), nt)
@@ -301,7 +301,7 @@ end
 # after each tile only the B slices the next tile no longer touches are flushed, the remaining W+1
 # slices move to the front. Every grid point is flushed from (E/B)^(D−1) instead of (E/B)^D
 # buffers, E = B+W+1 (3D, W = 13: 37.6 → 29.4 ms).
-function resample_adjoint_slide!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L::TileLocks{D}, bufs, fl=flush!) where {W,D}
+function resample_adjoint_slide!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L::TileLocks{D}, bufs, fl::FL=flush!) where {W,D,FL}
   ntasks = length(bufs); B = L.B
   E = size(bufs[1], 1)
   segs = column_segments(b, W, E, B, ntasks)
@@ -338,7 +338,7 @@ function resample_adjoint_slide!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L:
 end
 
 # `fl` flushes a buffer into the grid (the ablation switches replace it).
-resample_adjoint!(gp, K, b::Binned{D}, vals, Ñ, L, bufs, fl=flush!) where {D} =
+resample_adjoint!(gp, K, b::Binned{D}, vals, Ñ, L, bufs, fl::FL=flush!) where {D,FL} =
   D >= 3 && length(bufs) == 1 && adjoint_on_grid(K, b, bufs[1]) ? resample_adjoint_grid!(gp, K, b, vals, Ñ) :
   D >= 3 ? resample_adjoint_slide!(gp, K, b, vals, Ñ, L, bufs, fl) :
            resample_adjoint_tiles!(gp, K, b, vals, Ñ, L, bufs, fl)
