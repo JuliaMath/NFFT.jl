@@ -133,12 +133,16 @@ end
 
 function resample_b!(out, c::BatchCore{D,K,T,Tk,D1,CH}) where {D,K,T,Tk,D1,CH}
   b, L = c.binned, c.L
-  units = TileUnits(b, b.order1, unit_limit(b, c.W, size(c.bufs[1], 2), length(c.bufs), TRAFO_UNIT))
-  next = Threads.Atomic{Int}(1)
-  tasks(min(length(c.bufs), length(units))) do it
+  units = TileUnits(b, 1:length(b.origins), unit_limit(b, c.W, size(c.bufs[1], 2), length(c.bufs), TRAFO_UNIT))
+  nt = min(length(c.bufs), length(units))
+  work = WorkRanges(length(units), nt)
+  tasks(nt) do it
     buf = c.bufs[it]
     fill!(buf, 0)
-    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+    s = 0
+    while true
+      i, s = claim(work, it, s)
+      i == 0 && break
       t, r = units[i]
       isempty(r) && continue
       o = b.origins[t]
@@ -181,10 +185,14 @@ end
 function resample_adjoint_b!(c::BatchCore{D,K,T,Tk,D1,CH}, vals) where {D,K,T,Tk,D1,CH}
   b, L = c.binned, c.L
   units = TileUnits(b, 1:length(b.order1), unit_limit(b, c.W, size(c.bufs[1], 2), length(c.bufs), ADJOINT_UNIT))
-  next = Threads.Atomic{Int}(1)
-  tasks(min(length(c.bufs), length(units))) do it
+  nt = min(length(c.bufs), length(units))
+  work = WorkRanges(length(units), nt)
+  tasks(nt) do it
     buf = c.bufs[it]
-    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+    s = 0
+    while true
+      i, s = claim(work, it, s)
+      i == 0 && break
       t, r = units[i]
       isempty(r) && continue
       o = b.origins[t]
@@ -206,33 +214,37 @@ end
 
 # out: (L, J), f: (L, N…)
 function trafo_batch!(out, c::BatchCore{D}, f) where {D}
-  h = halo(c.W); g = interior_b(c.gp, h)
-  if D == 1
-    threaded_fill!(c.F, 0, c.nthreads)
-    correction_F!(c.F, f, c, false)
-    apply!(c.fwd, c.F)
-    transpose_F!(g, c.F, false, c.nthreads)
-  else
-    threaded_fill!(c.gp, 0, c.nthreads)
-    correction_b!(g, f, c, false)
-    apply!(c.fwd, g)
+  with_team(c.nthreads) do
+    h = halo(c.W); g = interior_b(c.gp, h)
+    if D == 1
+      threaded_fill!(c.F, 0, c.nthreads)
+      correction_F!(c.F, f, c, false)
+      apply!(c.fwd, c.F)
+      transpose_F!(g, c.F, false, c.nthreads)
+    else
+      threaded_fill!(c.gp, 0, c.nthreads)
+      correction_b!(g, f, c, false)
+      apply!(c.fwd, g)
+    end
+    fill_halo!(c.gp, h, c.nthreads, 2:ndims(c.gp))
+    resample_b!(out, c)
   end
-  fill_halo!(c.gp, h, c.nthreads, 2:ndims(c.gp))
-  resample_b!(out, c)
 end
 
 function adjoint_batch!(f, c::BatchCore{D}, vals) where {D}
-  h = halo(c.W); g = interior_b(c.gp, h)
-  threaded_fill!(c.gp, 0, c.nthreads)
-  resample_adjoint_b!(c, vals)
-  fold_halo!(c.gp, h, c.nthreads, 2:ndims(c.gp))
-  if D == 1
-    transpose_F!(g, c.F, true, c.nthreads)
-    apply!(c.bwd, c.F)
-    correction_F!(c.F, f, c, true)
-  else
-    apply!(c.bwd, g)
-    correction_b!(g, f, c, true)
+  with_team(c.nthreads) do
+    h = halo(c.W); g = interior_b(c.gp, h)
+    threaded_fill!(c.gp, 0, c.nthreads)
+    resample_adjoint_b!(c, vals)
+    fold_halo!(c.gp, h, c.nthreads, 2:ndims(c.gp))
+    if D == 1
+      transpose_F!(g, c.F, true, c.nthreads)
+      apply!(c.bwd, c.F)
+      correction_F!(c.F, f, c, true)
+    else
+      apply!(c.bwd, g)
+      correction_b!(g, f, c, true)
+    end
   end
   f
 end

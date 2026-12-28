@@ -16,7 +16,7 @@ size given as third argument, and its `window`, `W` and `σ` apply to its inner 
 | `dims` | dimensions to transform, see [Transforms along Dimensions](@ref) |
 | `eltype` | `Float32` or `Float64`, default from the nodes |
 | `storage` | array type of data and workspace, default from the nodes; see [GPU](@ref) |
-| `nthreads` | number of threads, default `Threads.nthreads()` |
+| `nthreads` | number of threads, default `Threads.nthreads()`. The choice of ``W`` and ``\sigma`` depends on it, so results for different numbers of threads agree within `reltol`; with `W` and `σ` given they agree up to rounding |
 | `window` | `:auto`, `KaiserBessel()`, `ExpSemicircle()`, `CustomWindow(φ)` |
 | `W`, `σ` | window width and oversampling factor |
 | `fft` | FFT backend: `FFTLBackend()` (default), `FFTWBackend()` (needs `using FFTW`) or `FFTABackend()` (needs `using FFTA`; NFFT and NNFFT); on a GPU `FFTLBackend()` (default) or `AbstractFFTsBackend()` |

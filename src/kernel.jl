@@ -57,17 +57,22 @@ end
 
 # The window is symmetric: piece W−1−i at s equals piece i at −s. With wᵢ(s) = Eᵢ(s²) + s·Oᵢ(s²)
 # one Horner chain in s² over the first ⌈W/2⌉ pieces gives all weights (the even/odd evaluation of
-# ducc); for odd W the middle piece maps onto itself and is kept once.
+# ducc); for odd W the middle piece maps onto itself and is kept once. The coefficients are padded with zero
+# pieces to H = window_lanes(W, T) ≥ ⌈W/2⌉ pieces, full registers.
 struct SymKernel{W,H,NE,NO,T}
   even::NTuple{NE,SVector{H,T}}
   odd::NTuple{NO,SVector{H,T}}
 end
 function SymKernel(K::PolyKernel{W,P1,T}) where {W,P1,T}
-  H = cld(W, 2)
-  even = ntuple(k -> SVector{H,T}(ntuple(i -> K.coeffs[2k-1][i], Val(H))), Val(cld(P1, 2)))
-  odd = ntuple(k -> SVector{H,T}(ntuple(i -> K.coeffs[2k][i], Val(H))), Val(P1 ÷ 2))
+  H = window_lanes(W, T)
+  piece(c, i) = i <= cld(W, 2) ? c[i] : zero(T)
+  even = ntuple(k -> SVector{H,T}(ntuple(i -> piece(K.coeffs[2k-1], i), Val(H))), Val(cld(P1, 2)))
+  odd = ntuple(k -> SVector{H,T}(ntuple(i -> piece(K.coeffs[2k], i), Val(H))), Val(P1 ÷ 2))
   SymKernel{W,H,cld(P1, 2),P1 ÷ 2,T}(even, odd)
 end
+# Float64 in registers of 4 on x86 (AVX2) and of 2 on ARM, Float32 of 4.
+window_register(::Type{T}) where {T} = T === Float32 ? 4 : T === Float64 ? (Sys.ARCH === :x86_64 ? 4 : 2) : 1
+Base.@assume_effects :foldable window_lanes(W, ::Type{T}) where {T} = (R = window_register(T); cld(cld(W, 2), R) * R)
 
 # The Horner chain is unrolled at compile time as a sequence of statements: with a runtime index
 # into the coefficient tuple the compiler keeps the tuple in memory (up to 8× slower for W ≥ 10),
@@ -75,6 +80,7 @@ end
 @generated function weights(K::SymKernel{W,H,NE,NO,T}, s::T) where {W,H,NE,NO,T}
   esteps = [:(e = muladd.(e, z, ce[$k])) for k in NE-1:-1:1]
   osteps = [:(o = muladd.(o, z, co[$k])) for k in NO-1:-1:1]
+  n = cld(W, 2)
   quote
     Base.@_inline_meta
     ce = K.even; co = K.odd
@@ -86,7 +92,32 @@ end
     so = s .* o
     lo = e .+ so
     hi = e .- so
-    SVector{W,T}($([:(lo[$i]) for i in 1:H]...), $([:(hi[$i]) for i in (W - H):-1:1]...))
+    SVector{W,T}($([:(lo[$i]) for i in 1:n]...), $([:(hi[$i]) for i in (W - n):-1:1]...))
+  end
+end
+
+# The same on the CPU, with a chain of vector operations per register: LLVM vectorises the element-wise form only
+# for some W. Not for GPUs, whose kernels call `weights`.
+cpu_weights(K::SymKernel, s) = weights(K, s)
+@generated function cpu_weights(K::SymKernel{W,H,NE,NO,T}, s::T) where {W,H,NE,NO,T<:Union{Float32,Float64}}
+  R = window_register(T)
+  lanes(c, r) = Expr(:tuple, (:(VecElement($c[$(r * R + i)])) for i in 1:R)...)
+  ex = Any[]
+  for r in 0:H÷R-1
+    e, o = Symbol(:e, r), Symbol(:o, r)
+    push!(ex, :($e = $(lanes(:(ce[$NE]), r))), :($o = $(lanes(:(co[$NO]), r))))
+    append!(ex, [:($e = vmuladd(z, $e, $(lanes(:(ce[$k]), r)))) for k in NE-1:-1:1])
+    append!(ex, [:($o = vmuladd(z, $o, $(lanes(:(co[$k]), r)))) for k in NO-1:-1:1])
+    push!(ex, :($(Symbol(:lo, r)) = vmuladd(s, $o, $e)), :($(Symbol(:hi, r)) = vmuladd(-s, $o, $e)))
+  end
+  at(v, i) = :($(Symbol(v, (i - 1) ÷ R))[$((i - 1) % R + 1)].value)
+  n = cld(W, 2)
+  quote
+    Base.@_inline_meta
+    ce = K.even; co = K.odd
+    z = s * s
+    @inbounds begin $(ex...) end
+    SVector{W,T}($((at(:lo, i) for i in 1:n)...), $((at(:hi, i) for i in (W-n):-1:1)...))
   end
 end
 

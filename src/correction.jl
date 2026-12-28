@@ -52,16 +52,37 @@ function zero_runs!(gp, groups, nthreads)
   gp
 end
 
-function resampling_correction_core!(g, f, invphi, N::NTuple{D,Int}, Ñ::NTuple{D,Int}, nthreads) where {D}
+# The kept modes r of a dimension as two runs that are contiguous in the grid: (modes, shift to the grid index). With
+# them the inner loops need no integer division per mode and vectorise.
+@inline kept_runs(r, N, Ñ) = ((first(r):min(last(r), N ÷ 2), Ñ - N ÷ 2), (max(first(r), N ÷ 2 + 1):last(r), -(N ÷ 2)))
+
+# f(c, modes along dimension 1, mode indices of the others, grid indices of the others) for every line along
+# dimension 1, c the product of the factors of the other dimensions.
+@inline function correction_lines(f::F, invphi::NTuple{D,Vector{T}}, N, Ñ, nthreads) where {F,D,T}
   @maybe_threads nthreads for r in chunks(1:N[D], nthreads)
-    @inbounds for il in r
-      jl = gridindex(il, N[D], Ñ[D]); cl = invphi[D][il]
-      for I in CartesianIndices(Base.front(N))
-        c = cl
-        for d in 1:D-1
-          c *= invphi[d][I[d]]
+    if D == 1
+      f(one(T), r, (), ())
+    else
+      @inbounds for il in r
+        jl = gridindex(il, N[D], Ñ[D]); cl = invphi[D][il]
+        for I in CartesianIndices(ntuple(d -> N[d+1], Val(max(D - 2, 0))))
+          c = cl
+          for d in 2:D-1
+            c *= invphi[d][I[d-1]]
+          end
+          f(c, 1:N[1], (Tuple(I)..., il), (ntuple(d -> gridindex(I[d], N[d+1], Ñ[d+1]), Val(max(D - 2, 0)))..., jl))
         end
-        g[CartesianIndex(ntuple(d -> gridindex(I[d], N[d], Ñ[d]), D - 1)..., jl)] = c * f[I, il]
+      end
+    end
+  end
+end
+
+function resampling_correction_core!(g, f, invphi, N::NTuple{D,Int}, Ñ::NTuple{D,Int}, nthreads) where {D}
+  correction_lines(invphi, N, Ñ, nthreads) do c, r, it, jt
+    ip = invphi[1]
+    for (modes, shift) in kept_runs(r, N[1], Ñ[1])
+      @inbounds @simd for i in modes
+        g[i+shift, jt...] = (c * ip[i]) * f[i, it...]
       end
     end
   end
@@ -69,15 +90,11 @@ function resampling_correction_core!(g, f, invphi, N::NTuple{D,Int}, Ñ::NTuple{
 end
 
 function resampling_correction_adjoint_core!(f, g, invphi, N::NTuple{D,Int}, Ñ::NTuple{D,Int}, nthreads) where {D}
-  @maybe_threads nthreads for r in chunks(1:N[D], nthreads)
-    @inbounds for il in r
-      jl = gridindex(il, N[D], Ñ[D]); cl = invphi[D][il]
-      for I in CartesianIndices(Base.front(N))
-        c = cl
-        for d in 1:D-1
-          c *= invphi[d][I[d]]
-        end
-        f[I, il] = c * g[CartesianIndex(ntuple(d -> gridindex(I[d], N[d], Ñ[d]), D - 1)..., jl)]
+  correction_lines(invphi, N, Ñ, nthreads) do c, r, it, jt
+    ip = invphi[1]
+    for (modes, shift) in kept_runs(r, N[1], Ñ[1])
+      @inbounds @simd for i in modes
+        f[i, it...] = (c * ip[i]) * g[i+shift, jt...]
       end
     end
   end

@@ -25,7 +25,7 @@ function fast_plan(::Type{P}, k::AbstractMatrix, N::NTuple{D,Int}, g::GenericOpt
   k = fold_nodes(P, k)
   dims = g.dims; Nd = N[dims]; J = size(k, 2)
   kernels = select_kernels(window, W, σ, g.reltol, error_size(P, Nd), J, T; Ncost=Nd, fft,
-                           n=measure ? MEASURE_CANDIDATES : 1, storage=g.storage)
+                           n=measure ? MEASURE_CANDIDATES : 1, storage=g.storage, nthreads=g.nthreads)
   gridsize = check_gridsize(P, gridsize, Nd, kernels)
   NOut = out_size(N, dims, J)
   build((kernel, acc)) = P{T,D,R}(N, input_size(P, N, dims), NOut, dims, own_nodes(g.storage, k, T),
@@ -96,8 +96,9 @@ densities outside the sweep. With `set`, plans with this `storage` and `eltype` 
 the rest of the session. Returns a `Dict` from the dimension to the coefficients, for
 [`NFFT.set_cost_model!`](@ref) in a later session.
 
-The built-in models are fitted on an Apple M1 Max (CPU with 8 threads, GPU with Metal and
-`Float32`) and, for GPUs with `Float64`, on an Nvidia RTX A6000 (CUDA). Other machines, thread counts and GPUs have other ratios of resampling, FFT and fixed
+The built-in models are fitted on an Apple M1 Max (ARM CPUs, 8 threads; GPUs with Metal and
+`Float32`), an AMD EPYC 7702 (x86 CPUs, 8 threads) and, for GPUs with `Float64`, on an Nvidia RTX
+A6000 (CUDA). Other machines, thread counts and GPUs have other ratios of resampling, FFT and fixed
 costs. The default sweep takes a few minutes; fewer densities, widths and sizes keep it short.
 """
 function calibrate_cost(S=Array; eltype::Type{T}=Float64, densities=CALIBRATION_DENSITIES, W=4:2:14,

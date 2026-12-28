@@ -57,7 +57,8 @@ data: in `Float32`, ``k \tilde N`` would be off by about ``10^{-2}`` grid points
 ![Adjoint resampling with tile buffers](./assets/nfft_tiles.svg)
 
 At plan time the nodes are sorted into tiles of the grid by a parallel counting sort. A transform
-processes the grid tile by tile, and every task takes the next unit of work, usually a tile, from a shared counter:
+processes the grid tile by tile. Every task takes units of work, usually tiles, first from a contiguous range of its own, whose
+neighbouring tiles share grid points in the cache of its core, and then from the ranges of the others:
 
 - **Resampling** (grid to nodes): the task copies the tile with its halo into a private buffer and
   computes the values of the tile's nodes from it. Reading from the compact copy instead of the
@@ -68,7 +69,8 @@ processes the grid tile by tile, and every task takes the next unit of work, usu
   buffer of edge ``B + W + 1``, which stays in the L1 or L2 cache, and then adds the buffer to the
   grid. Neighbouring buffers overlap, so this addition takes a lock for each tile of the grid it
   touches, one lock at a time. In 3D the buffer slides through a column of tiles and adds only the
-  slices that the next tile no longer touches.
+  slices that the next tile no longer touches. On one thread a 3D transform with few nodes per tile
+  adds the nodes to the grid directly.
 
 With radial or clustered nodes a few tiles hold much of the work, and tasks that are done would wait
 for them. A tile with more than about an eighth of a task's share of the nodes is therefore split into
@@ -86,14 +88,18 @@ not fit. The sort is part of the plan and costs less than one transform saves in
 
 ## Tasks per stage
 
-Starting a task and waking a sleeping thread costs 10–40 µs, as much as a whole small transform on
-one thread. A plan therefore estimates the work of each stage (zeroing, correction, FFT, halo,
-resampling) from the sizes. If the whole transform is small (below about 0.3 ms on one thread),
-each stage runs on only as many tasks as give each about 10 µs of work; larger transforms use all
-threads in every stage, since a stage on a single task lets the other threads fall asleep and
-waking them for the next stage costs more than it saves. With 8 threads this makes 1D transforms
-of ``10^3`` points and 2D transforms of ``32^2`` 3–4 times faster than with all threads in every
-stage.
+Starting a task and waking a sleeping thread costs 6–40 µs, as much as a whole small transform on
+one thread, and the tasks are started one after the other: with 64 threads a stage waits 0.4 ms before
+it computes. A transform therefore starts its tasks once, as a team. Between the stages (zeroing,
+correction, FFT, halo, resampling) the helpers spin; each stage is cut into parts that the helpers and the
+calling task claim from a counter. The caller claims parts itself until none is left, so a helper that
+starts late, or whose thread is busy, never blocks the transform. On two EPYC 7702 sockets with 64
+threads on one of them, a transform with ``32^3`` modes and as many nodes takes 0.7 instead of 3.1 ms.
+
+A plan also estimates the work of each stage from the sizes. If the whole transform is small (below about
+0.3 ms on one thread), each stage has only as many parts as give each about 10 µs of work, and the team
+is as large as the largest stage needs; larger transforms use all threads. In 1D, where the FFT has threads
+of its own, the team is dismissed during the FFT.
 
 ## The FFT
 
@@ -225,10 +231,10 @@ Two internal tools (not part of the API, for measurements only) take the impleme
   transform reads the grid with the wrap resolved per index, as FINUFFT does), `flush` (one global
   lock, a `ReentrantLock`, or atomic additions instead of the tile locks), `window` (a Horner chain
   per piece instead of the even/odd evaluation), `coords` (node coordinates read through the
-  sorting permutation instead of a sorted copy), `rowdot2`, `prefetch`, `slide` (no sliding buffer
-  in 3D), `schedule` (contiguous chunks of tiles instead of a shared counter), `bufs` (one buffer
+  sorting permutation instead of a sorted copy), `rowregs`, `prefetch`, `slide` (no sliding buffer
+  in 3D), `schedule` (fixed chunks of tiles instead of ranges that the tasks take over from each other), `bufs` (one buffer
   per tile instead of per task) and `stagetasks = :all` (every stage of a small transform on all
-  threads instead of the number `stage_tasks` estimates); `ablated = true` makes the copies of the
+  threads instead of the number `stage_tasks` estimates), `team = false` (tasks started anew in every stage); `ablated = true` makes the copies of the
   loops run with every switch at its default, the control. The list with the details is in
   `src/ablation.jl`.
 

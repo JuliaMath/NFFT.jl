@@ -18,12 +18,24 @@
   s
 end
 
-# On the CPU in 2D/3D from W = 8: each row summed in two independent chains. The loop above runs all
-# W FMAs of a row into one accumulator (no reassociation for complex sums), a chain of W · 4 cycles;
-# two chains are 4–14 % faster for W = 10…14 and 1.2–1.7× for W = 16, a little slower for W = 6
-# and, in the full 1D transform, 12 % slower for W = 15.
-@inline function resample_node(g::Array{C,D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {C,D,W,T}
-  (D == 1 || W < 8) && return invoke(resample_node, Tuple{AbstractArray{C,D},NTuple{D,Int},NTuple{D,SVector{W,T}}}, g, off, ws)
+# On the CPU: the row sums above in 1D, in registers over all rows (resample_node_rows) in 3D and on x86 also in
+# 2D. In 2D on ARM two chains per row from W = 8 (resample_node_chains): the registers take 1.05–1.2× their time on
+# an M1 Max, where the few rows of a node do not pay for the final sum.
+@inline function resample_node(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {T<:Union{Float32,Float64},D,W}
+  if D >= 3 || (D == 2 && ROWS_IN_2D)
+    GC.@preserve g resample_node_rows(g, off, ws)
+  elseif D == 2 && W >= 8
+    resample_node_chains(g, off, ws)
+  else
+    invoke(resample_node, Tuple{AbstractArray{Complex{T},D},NTuple{D,Int},NTuple{D,SVector{W,T}}}, g, off, ws)
+  end
+end
+const ROWS_IN_2D = Sys.ARCH === :x86_64
+
+# Each row summed in two independent chains. The loop above runs all W FMAs of a row into one accumulator (no
+# reassociation for complex sums), a chain of W · 4 cycles; two chains are 4–14 % faster for W = 10…14 and 1.2–1.7×
+# for W = 16, a little slower for W = 6.
+@inline function resample_node_chains(g::AbstractArray{C,D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {C,D,W,T}
   s = zero(C)
   @inbounds for It in CartesianIndices(ntuple(_ -> Base.OneTo(W), Val(D - 1)))
     wt = prod(ntuple(d -> ws[d+1][It[d]], Val(D - 1)); init=one(T))
@@ -46,6 +58,55 @@ end
   end
 end
 
+# The rows, weighted by w₂⋯w_D, added up as vectors of 2W reals; w₁ is applied once per node to the sum. A grid
+# value takes one FMA, and the complex row needs no weights duplicated for the real and the imaginary part, which
+# costs AVX2 a shuffle per register and row. ROWS rows go into separate sums, so that more FMAs are in flight;
+# from W = 13 (Float64) on their registers no longer fit into the 16 of AVX2. 3D direct transforms with W = 8…12
+# take 0.65–0.87 of the time of the two chains on Zen 2 and 0.8–1.0 on an M1 Max.
+const ROW_REGISTER = 32    # bytes: one register of AVX2, two of NEON
+# A row of W complex values in registers, the rest in halves, so that nothing beyond the support is touched:
+# (first real, length) of each.
+function row_registers(W, T)
+  parts = Tuple{Int,Int}[]; i = 0
+  while i < 2W
+    l = ROW_REGISTER ÷ sizeof(T)
+    while i + l > 2W; l ÷= 2; end
+    push!(parts, (i, l)); i += l
+  end
+  parts
+end
+
+@generated function resample_node_rows(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {T,D,W}
+  parts = row_registers(W, T)
+  ROWS = length(parts) <= 6 ? 2 : 1
+  acc(r, c) = Symbol(:a, r, :_, c)
+  addrow(r, j) = quote
+    wt = ws[2][$j] * w3
+    p = p3 + ($j - 1) * stride
+    $([:($(acc(r, c)) = vmuladd(wt, vload(p + $(i * sizeof(T)), Val($l)), $(acc(r, c)))) for (c, (i, l)) in enumerate(parts)]...)
+  end
+  real_of(r, x) = (c = findlast(q -> q[1] <= x, parts); :($(acc(r, c))[$(x - parts[c][1] + 1)].value))
+  # the sum over a row as a tree: a chain of W additions per node would dominate in 2D
+  tree(x) = length(x) == 1 ? x[1] : (n = length(x) ÷ 2; :($(tree(x[1:n])) + $(tree(x[n+1:end]))))
+  dot1(im) = tree([:(ws[1][$(i + 1)] * $(tree([real_of(r, 2i + im) for r in 1:ROWS]))) for i in 0:W-1])
+  quote
+    Base.@_inline_meta
+    $((:($(acc(r, c)) = $(Expr(:tuple, (:(VecElement(zero(T))) for _ in 1:l)...))) for r in 1:ROWS for (c, (_, l)) in enumerate(parts))...)
+    stride = size(g, 1) * $(2sizeof(T))
+    @inbounds begin
+      for It in $(CartesianIndices(ntuple(_ -> W, D - 2)))
+        w3 = $(Expr(:call, :*, :(one(T)), (:(ws[$(d + 2)][It[$d]]) for d in 1:D-2)...))
+        p3 = Ptr{T}(pointer(g, LinearIndices(g)[off[1]+1, off[2]+1, (Base.tail(Base.tail(off)) .+ Tuple(It))...]))
+        for j in 1:$ROWS:$(W - ROWS + 1)
+          $((addrow(r, :(j + $(r - 1))) for r in 1:ROWS)...)
+        end
+        $((addrow(1, j) for j in W-W%ROWS+1:W)...)
+      end
+      complex($(dot1(0)), $(dot1(1)))
+    end
+  end
+end
+
 # w₁·v is formed once per node, so every grid point of a row takes one FMA.
 @inline function resample_adjoint_node!(g::AbstractArray{C,D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}, v) where {C,D,W,T}
   w1v = ws[1] .* convert(C, v)
@@ -59,6 +120,38 @@ end
   g
 end
 
+# On the CPU: the same row updates with w₁·v and the rows in registers, in 3D and for wide windows in 2D. LLVM vectorises
+# the loop above by itself, but not equally well for every W. Time against the loop, one thread, result equal up to
+# rounding: 3D on an EPYC 7702 0.72–0.75 for W ≥ 12 and 0.97–1.02 below, on an M1 Max 0.81 for W = 6 and 0.93–1.02
+# for the others; 2D in Float64 for W ≥ 9 0.71–0.92 and 0.84–0.95. In 2D with narrower windows and in Float32 the loop
+# is mostly faster.
+@inline resample_adjoint_node!(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}, v) where {T<:Union{Float32,Float64},D,W} =
+  D >= 3 || (D == 2 && T === Float64 && W >= 9) ? GC.@preserve(g, resample_adjoint_node_rows!(g, off, ws, v)) :
+    invoke(resample_adjoint_node!, Tuple{AbstractArray{Complex{T},D},NTuple{D,Int},NTuple{D,SVector{W,T}},Any}, g, off, ws, v)
+
+@generated function resample_adjoint_node_rows!(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}, v) where {T,D,W}
+  parts = row_registers(W, T)
+  w1v(i) = :(VecElement(ws[1][$(i ÷ 2 + 1)] * $(iseven(i) ? :vr : :vi)))
+  quote
+    Base.@_inline_meta
+    vr = T(real(v)); vi = T(imag(v))
+    stride = size(g, 1) * $(2sizeof(T))
+    @inbounds begin
+      $((:($(Symbol(:x, c)) = $(Expr(:tuple, (w1v(i + m) for m in 0:l-1)...))) for (c, (i, l)) in enumerate(parts))...)
+      for It in $(CartesianIndices(ntuple(_ -> W, D - 2)))
+        w3 = $(Expr(:call, :*, :(one(T)), (:(ws[$(d + 2)][It[$d]]) for d in 1:D-2)...))
+        p3 = Ptr{T}(pointer(g, LinearIndices(g)[off[1]+1, off[2]+1, (Base.tail(Base.tail(off)) .+ Tuple(It))...]))
+        for j in 1:W
+          wt = ws[2][j] * w3
+          p = p3 + (j - 1) * stride
+          $((:(vstore!(p + $(i * sizeof(T)), vmuladd(wt, $(Symbol(:x, c)), vload(p + $(i * sizeof(T)), Val($l))))) for (c, (i, l)) in enumerate(parts))...)
+        end
+      end
+    end
+    g
+  end
+end
+
 # Resampling from a private copy of each tile with its halo, or directly from the padded grid for
 # tiles with few nodes. Read directly, the time depends on the grid strides through cache set
 # conflicts (3D, W = 10: 8.3–13.7 ms for Ñ = 96…128); from the compact buffer it does not, but the
@@ -67,31 +160,44 @@ end
 # σ = 1.25 and 2, Float64 and Float32, 1 and 8 threads (0.2–1.0× the resampling time; above it up to
 # 1.6× slower where the strides conflict). With uniform nodes this is the low density end (2D, W = 8,
 # σ = 2: ρ < 0.3; 3D, W = 16, σ = 1.25: ρ < 0.04).
-direct_below(::SymKernel{W}, bufs::AbstractVector{<:AbstractArray{<:Any,D}}) where {W,D} = 4 * length(bufs[1]) ÷ W^D
+# In 3D with W ≥ 8 the rows of a node are long and the copy pays off only for about four times as many nodes: with 50–120
+# nodes per tile the whole trafo takes 0.7–0.9 of the time without it (M1 Max and EPYC 7702, 1 and 8 threads).
+direct_below(::SymKernel{W}, bufs::AbstractVector{<:AbstractArray{<:Any,D}}) where {W,D} =
+  (D >= 3 && W >= 8 ? 16 : 4) * length(bufs[1]) ÷ W^D
 
-function resample!(out, gp, K::SymKernel{W}, b::Binned{D}, Ñ, bufs, cp=tile_copy!; direct=direct_below(K, bufs)) where {W,D}
-  units = TileUnits(b, b.order1, unit_limit(b, W, size(bufs[1], 1), length(bufs), TRAFO_UNIT))
-  next = Threads.Atomic{Int}(1)
-  tasks(min(length(bufs), length(units))) do it
+# CP, and FL below: Julia does not specialise on a function that is only passed on.
+function resample!(out, gp, K::SymKernel{W}, b::Binned{D}, Ñ, bufs, cp::CP=tile_copy!; direct=direct_below(K, bufs)) where {W,D,CP}
+  # in 3D in the order of the grid in memory: up to 1.1 times faster than in the order of the nodes
+  units = TileUnits(b, D >= 3 ? b.order1 : 1:length(b.origins), unit_limit(b, W, size(bufs[1], 1), length(bufs), TRAFO_UNIT))
+  nt = min(length(bufs), length(units))
+  work = WorkRanges(length(units), nt)
+  tasks(nt) do it
+    i, s = claim(work, it, 0)
+    i == 0 && return      # a part claimed after the others have done all the work
     buf = bufs[it]
     fill!(buf, 0)
-    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+    while i > 0
       t, r = units[i]
-      isempty(r) && continue
-      if length(r) < direct
-        g, o = gp, ntuple(_ -> 0, Val(D))
-      else
-        g, o = buf, b.origins[t]
-        cp(buf, gp, o)
-      end
-      @inbounds for q in r
-        q + 6 <= last(r) && prefetch_w(out, b.perm[q + 6])
-        sw = map(@inline((x, n) -> support(K, x, n)), b.xs[q], Ñ)
-        out[b.perm[q]] = resample_node(g, map(first, sw) .- o, map(last, sw))
-      end
+      isempty(r) || resample_unit!(out, gp, K, b, Ñ, buf, cp, direct, t, r)
+      i, s = claim(work, it, s)
     end
   end
   out
+end
+
+# The sorted nodes r, all in tile t.
+@inline function resample_unit!(out, gp, K, b::Binned{D}, Ñ, buf, cp::CP, direct, t, r) where {D,CP}
+  if length(r) < direct
+    g, o = gp, ntuple(_ -> 0, Val(D))
+  else
+    g, o = buf, b.origins[t]
+    cp(buf, gp, o)
+  end
+  @inbounds for q in r
+    q + 6 <= last(r) && prefetch_w(out, b.perm[q + 6])
+    sw = map(@inline((x, n) -> support(K, x, n)), b.xs[q], Ñ)
+    out[b.perm[q]] = resample_node(g, map(first, sw) .- o, map(last, sw))
+  end
 end
 
 # Copy the tile at origin o with its halo into buf (the part inside the padded grid).
@@ -170,12 +276,16 @@ end
 # Adjoint resampling: each task takes the next tile (or part of one, see TileUnits), adds its nodes into a private zeroed buffer of
 # edge B+W+1 (it stays in L1/L2) and flushes it into the grid (ducc's scheme; checkerboard colouring
 # of tiles without buffers is slower because neighbouring tiles reload shared halo rows).
-function resample_adjoint_tiles!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L::TileLocks{D}, bufs, fl=flush!) where {W,D}
+function resample_adjoint_tiles!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L::TileLocks{D}, bufs, fl::FL=flush!) where {W,D,FL}
   units = TileUnits(b, 1:length(b.order1), unit_limit(b, W, size(bufs[1], 1), length(bufs), ADJOINT_UNIT))
-  next = Threads.Atomic{Int}(1)
-  tasks(min(length(bufs), length(units))) do it
+  nt = min(length(bufs), length(units))
+  work = WorkRanges(length(units), nt)
+  tasks(nt) do it
     buf = bufs[it]
-    while (i = Threads.atomic_add!(next, 1)) <= length(units)
+    s = 0
+    while true
+      i, s = claim(work, it, s)
+      i == 0 && break
       t, r = units[i]
       isempty(r) && continue
       o = b.origins[t]
@@ -191,16 +301,20 @@ end
 # after each tile only the B slices the next tile no longer touches are flushed, the remaining W+1
 # slices move to the front. Every grid point is flushed from (E/B)^(D−1) instead of (E/B)^D
 # buffers, E = B+W+1 (3D, W = 13: 37.6 → 29.4 ms).
-function resample_adjoint_slide!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L::TileLocks{D}, bufs, fl=flush!) where {W,D}
+function resample_adjoint_slide!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L::TileLocks{D}, bufs, fl::FL=flush!) where {W,D,FL}
   ntasks = length(bufs); B = L.B
   E = size(bufs[1], 1)
   segs = column_segments(b, W, E, B, ntasks)
-  next = Threads.Atomic{Int}(1)
-  tasks(min(ntasks, length(segs))) do it
+  nt = min(ntasks, length(segs))
+  work = WorkRanges(length(segs), nt)
+  tasks(nt) do it
     buf = bufs[it]
     S = E^(D - 1)
-    while (si = Threads.atomic_add!(next, 1)) <= length(segs)
-      tiles, nodes = segs[si]
+    s = 0
+    while true
+      i, s = claim(work, it, s)
+      i == 0 && break
+      tiles, nodes = segs[i]
       fill!(buf, 0)
       for t in tiles
         o = b.origins[t]
@@ -224,9 +338,24 @@ function resample_adjoint_slide!(gp, K::SymKernel{W}, b::Binned{D}, vals, Ñ, L:
 end
 
 # `fl` flushes a buffer into the grid (the ablation switches replace it).
-resample_adjoint!(gp, K, b::Binned{D}, vals, Ñ, L, bufs, fl=flush!) where {D} =
+resample_adjoint!(gp, K, b::Binned{D}, vals, Ñ, L, bufs, fl::FL=flush!) where {D,FL} =
+  D >= 3 && length(bufs) == 1 && adjoint_on_grid(K, b, bufs[1]) ? resample_adjoint_grid!(gp, K, b, vals, Ñ) :
   D >= 3 ? resample_adjoint_slide!(gp, K, b, vals, Ñ, L, bufs, fl) :
            resample_adjoint_tiles!(gp, K, b, vals, Ñ, L, bufs, fl)
+
+# One task needs no buffers against races, and in 3D adding the nodes to the padded grid directly takes 0.3-0.6 of the
+# time of the buffers with 20-120 nodes per tile and 0.65-0.95 with 500-1200 (M1 Max, EPYC 7702). With many nodes the
+# buffer wins for grids whose strides conflict in the cache (W = 9 on 54³: up to 1.5 times). In 2D it wins on the EPYC.
+adjoint_on_grid(::SymKernel{W}, b::Binned{D}, buf) where {W,D} =
+  length(b.perm) * W^D < 16 * length(buf) * length(b.origins)
+
+# Tiles in the order of the grid in memory.
+function resample_adjoint_grid!(gp, K, b::Binned{D}, vals, Ñ) where {D}
+  for t in b.order1
+    spread_nodes!(gp, K, b, vals, Ñ, ntuple(_ -> 0, Val(D)), b.tileptr[t]:b.tileptr[t+1]-1)
+  end
+  gp
+end
 
 # Halo of the padded grid, h = halo(W): fill it periodically from the interior before resampling,
 # fold it back onto the interior after the adjoint resampling. One dimension after the other (this

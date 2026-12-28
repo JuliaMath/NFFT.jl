@@ -26,8 +26,8 @@ using LinearAlgebra
 const TRANSFORMS = (:nfft, :rnfft, :nfct, :nfst)
 const TS = (Float64, Float32)
 const DS = 1:3
-widths(::Type{Float64}) = 4:16
-widths(::Type{Float32}) = 4:8
+widths(::Type{Float64}) = 3:16
+widths(::Type{Float32}) = 3:8
 const STRATEGIES = (:single, :slices, :lead, :trail)
 
 # Element types of the input and the output of a transform.
@@ -44,7 +44,7 @@ end
 (w::TableWindow)(z) = w.kb ? kb_window(z, w.W, w.β) : es_window(z, w.W, w.β, w.e0)
 
 plan_type(X) = X === :nfft ? NFFTPlan : X === :rnfft ? RNFFTPlan : X === :nfct ? NFCTPlan : NFSTPlan
-kernel_type(T, W) = SymKernel{W,cld(W, 2),cld(W + 4, 2),(W + 4) ÷ 2,T}
+kernel_type(T, W) = SymKernel{W,NFFT.window_lanes(W, T),cld(W + 4, 2),(W + 4) ÷ 2,T}
 
 # The core of one transform (no batch), on the grid of NFFT.jl for oversampling σ.
 function make_core(::Val{X}, ::Type{T}, k, N::NTuple{D,Int}, σ, W, φ::F, kernel, nthreads) where {X,T,D,F}
@@ -174,7 +174,7 @@ function create(::Val{X}, ::Type{T}, ::Val{D}, Np::Ptr{Int64}, J::Int, kp::Ptr{F
   N = ntuple(d -> Int(unsafe_load(Np, d)), Val(D))
   k = copy(unsafe_wrap(Array, kp, (D, J)))
   NFFT.check_nodes(plan_type(X), k)
-  e = first(choose_kernels(reltol, NFFT.error_size(plan_type(X), N), J, T; Ncost=N, Wmax=last(widths(T)))[1])
+  e = first(choose_kernels(reltol, NFFT.error_size(plan_type(X), N), J, T; Ncost=N, Wmax=last(widths(T)), nthreads)[1])
   create_plan(Val(X), T, N, k, e, nthreads, L1, L3)
 end
 
@@ -437,7 +437,7 @@ function create_nnfft(::Type{T}, ::Val{D}, J::Int, kp::Ptr{Float64}, N::Int, yp:
   all(isfinite, kc) && all(isfinite, yc) || throw(ArgumentError("nodes must be finite"))
   y0, Y = NFFT.centre(Val(D), yc)
   k0, K = NFFT.centre(Val(D), kc)
-  outer, e2, n, _ = NFFT.choose_nnfft(reltol, Y, K, N, J, T; Wmax=last(widths(T)))
+  outer, e2, n, _ = NFFT.choose_nnfft(reltol, Y, K, N, J, T; Wmax=last(widths(T)), nthreads)
   φ = TableWindow(outer.window isa KaiserBessel, outer.W, outer.β, outer.e0)
   ys, xs, pre, post = NFFT.nnfft_nodes(Val(D), kc, yc, y0, k0, K, outer, n, φ, nthreads)
   h::Int64 = with_width(outer.W, T) do w

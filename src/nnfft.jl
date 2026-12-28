@@ -101,7 +101,7 @@ function nnfft_plan(::Val{D}, k, y, kc, yc, g::GenericOptions{T}, Nin::NTuple{M,
   J = size(kc, 2); N = size(yc, 2)
   y0, Y = centre(Val(D), yc)
   k0, K = centre(Val(D), kc)
-  outer, e2, n, acc = choose_nnfft(g.reltol, Y, K, N, J, T; window, W, σ, fft)
+  outer, e2, n, acc = choose_nnfft(g.reltol, Y, K, N, J, T; window, W, σ, fft, nthreads=g.nthreads)
   φ = window_function(outer.window, outer.W, outer.β, outer.e0)
   ys, xs, pre, post = nnfft_nodes(Val(D), kc, yc, y0, k0, K, outer, n, φ, g.nthreads)
   core = g.storage <: Array ?
@@ -174,11 +174,11 @@ end
 # directions). `window`, `W`, `σ` restrict the inner kernel, `fft` is the backend of the inner NFFT,
 # `Wmax` bounds the widths of both windows (the C library compiles a fixed range of widths).
 function choose_nnfft(reltol, Y::NTuple{D}, K::NTuple{D}, N, J, ::Type{T}; window=:auto, W=nothing, σ=nothing,
-                      fft=nothing, Wmax=typemax(Int)) where {D,T}
+                      fft=nothing, Wmax=typemax(Int), nthreads=Threads.nthreads()) where {D,T}
   check_window_options(W, σ)
   window === :auto || window isa Union{KaiserBessel,ExpSemicircle} ||
     throw(ArgumentError("window must be :auto, KaiserBessel() or ExpSemicircle(), got $window"))
-  a, a1, b, c = COST_COEF[min(D, 3)]
+  a, a1, b, c = COST_COEF[min(D, 3)]; b *= grid_weight(Array, T, D, nthreads)
   grid(e1) = ntuple(d -> smooth_size(ceil(Int, 4 * e1.σ * Y[d] * K[d]) + e1.W + 2), Val(D))
   inner = filter(e -> e.W <= Wmax, kernel_candidates(window, W, σ, T))
   isempty(inner) && throw(ArgumentError("no kernel for window = $window, W = $W, σ = $σ with W ≤ $Wmax"))

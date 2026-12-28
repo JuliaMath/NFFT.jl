@@ -103,21 +103,6 @@ end
 # Uninitialised: every user zeroes its buffer before use.
 task_buffers(::Type{C}, sz, nthreads) where {C} = [Array{C}(undef, sz) for _ in 1:nthreads]
 
-# Run f(1), …, f(n) as tasks; inline for n = 1, so that single-threaded cores called from a
-# parallel loop over slices spawn nothing.
-function tasks(f, n)
-  if n == 1
-    f(1)
-  else
-    ts = Vector{Task}(undef, n)
-    for it in 1:n
-      ts[it] = Threads.@spawn f(it)
-    end
-    foreach(wait, ts)
-  end
-  nothing
-end
-
 # The part r of the last dimension (selectdim with a constant dimension, without its error path).
 lastdim_view(A::AbstractArray{T,N}, r) where {T,N} = view(A, ntuple(_ -> Colon(), Val(N - 1))..., r)
 
