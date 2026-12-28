@@ -70,6 +70,16 @@ const COST_COEF_X86 = Dict(1 => [6.81e-07, 0.0, 4.60e-07, 0.244],
                            3 => [6.31e-08, 1.94e-06, 2.99e-07, 0.887])
 const COST_COEF = Sys.ARCH in (:x86_64, :i686) ? COST_COEF_X86 : COST_COEF_ARM
 
+# Factor on the grid term b for a plan with nthreads threads, 1 at the 8 threads of the fits. The taps scale with the
+# threads; the stages that pass over the whole grid (FFT, zeroing, correction) are limited by the memory bandwidth
+# from some thread count on, so that a smaller grid with a wider window pays off. Over 1, 8 (both machines) and 16-64
+# threads (EPYC) the kernel chosen takes on average at most 1-3 % longer than the fastest one of the sweep. In 3D the taps
+# take most of the time and the ratio stays the same beyond 8 threads. Coefficients set by the user are taken as given.
+function grid_weight(::Type{S}, ::Type{T}, D, nthreads) where {S,T}
+  S <: Array && !haskey(COST_MODELS, (storage_key(S), T)) || return 1.0
+  nthreads <= 8 ? cbrt(Float64(nthreads)) / 2 : D >= 3 ? 1.0 : cbrt(nthreads / 8)^2
+end
+
 cost_terms(::Type{<:Array}, D, W, M, J, T) = (J * W^D, J * W, M * log2(M), 1.0)
 default_cost(::Type{<:Array}, T) = COST_COEF
 
@@ -97,8 +107,8 @@ end
 
 # The plan options hold the storage as an abstract `Type`: Array goes through methods that infer
 # (juliac --trim), other storage through `device_cost`, which the GPU extension defines.
-predicted_cost(S, ::Type{T}, W, M, J, D) where {T} =
-  S <: Array ? model_cost(Array, T, W, M, J, D) : device_cost(S, T, W, M, J, D)::Float64
+predicted_cost(S, ::Type{T}, W, M, J, D, nthreads=8) where {T} =
+  S <: Array ? model_cost(Array, T, W, M, J, D, grid_weight(Array, T, D, nthreads)) : device_cost(S, T, W, M, J, D)::Float64
 
 device_cost(S, T, W, M, J, D) = throw(ArgumentError("no cost model for storage = $S"))
 
@@ -108,7 +118,7 @@ device_cost(S, T, W, M, J, D) = throw(ArgumentError("no cost model for storage =
 preferred_width(S, ::Type{T}, W, D) where {T} = S <: Array ? true : device_preferred_width(S, T, W, D)::Bool
 device_preferred_width(S, T, W, D) = true
 
-function model_cost(::Type{S}, ::Type{T}, W, M, J, D) where {S,T}
+function model_cost(::Type{S}, ::Type{T}, W, M, J, D, gridweight=1.0) where {S,T}
   c = cost_model(S, T)[min(D, 3)]
   t = cost_terms(S, D, W, M, J, T)
   length(c) == length(t) || throw(ArgumentError("the cost model of $S has $(length(t)) terms, got $(length(c)) coefficients"))
@@ -117,7 +127,7 @@ function model_cost(::Type{S}, ::Type{T}, W, M, J, D) where {S,T}
   for i in eachindex(c)
     x += c[i] * t[i]
   end
-  x
+  S <: Array ? x + (gridweight - 1) * c[3] * t[3] : x
 end
 
 # Beyond the table, W = 17…40, for element types wider than Float64 or an explicit W: the continuous
@@ -156,19 +166,20 @@ grid_size(σ, N) = map(n -> smooth_size(ceil(Int, σ * n)), N)
 # The grid of a plan has at least W points, so that the halo (W points) wraps around it once.
 grid_size(σ, N, W) = map(n -> smooth_size(max(ceil(Int, σ * n), W)), N)
 
-kernel_cost(e::KernelEntry, N::NTuple{D,Int}, J, S=Array, ::Type{T}=Float64) where {D,T} =
-  predicted_cost(S, T, e.W, prod(grid_size(e.σ, N)), J, D)
+kernel_cost(e::KernelEntry, N::NTuple{D,Int}, J, S, ::Type{T}, nthreads) where {D,T} =
+  predicted_cost(S, T, e.W, prod(grid_size(e.σ, N)), J, D, nthreads)
 
 # The kernels a plan may use, from its options `window`, `W`, `σ`, as pairs (entry, predicted
 # error): a CustomWindow as given (its error is unknown), otherwise the `n` cheapest table entries
 # that reach the tolerance (`choose_kernels`).
-function select_kernels(window, W, σ, reltol, N, J, ::Type{T}; Ncost=N, n=1, storage=Array, fft=nothing) where {T}
+function select_kernels(window, W, σ, reltol, N, J, ::Type{T}; Ncost=N, n=1, storage=Array, fft=nothing,
+                        nthreads=Threads.nthreads()) where {T}
   check_window_options(W, σ)
   if window isa CustomWindow
     (W === nothing || σ === nothing) && throw(ArgumentError("a CustomWindow needs W and σ"))
     [(KernelEntry(window, W, σ, NaN, NaN, NaN, NaN), NaN)]
   elseif window === :auto || window isa AbstractWindow
-    choose_kernels(reltol, N, J, T; window, W, σ, Ncost, n, storage, fft)
+    choose_kernels(reltol, N, J, T; window, W, σ, Ncost, n, storage, fft, nthreads)
   else
     throw(ArgumentError("window must be :auto or an AbstractWindow, got $window"))
   end
@@ -199,10 +210,10 @@ end
 # `window` (`:auto` or a family), `W` and `σ`, cheapest first, as pairs (entry, predicted error);
 # σ is replaced by the user's σ when given. `Ncost` is the size whose oversampled grid the cost
 # model sees (NFCT/NFST: the error is that of an NFFT of twice the size on half its grid), `storage`
-# selects the cost model, `fft` the FFT backend (its rounding error).
+# selects the cost model, `fft` the FFT backend (its rounding error), `nthreads` weighs its grid term.
 # `Wmax` bounds the window width (the C library compiles a fixed range of widths).
 function choose_kernels(reltol, N::NTuple{D,Int}, J, ::Type{T}; window=:auto, W=nothing, σ=nothing, Ncost=N,
-                        n=1, storage=Array, fft=nothing, Wmax=typemax(Int)) where {D,T}
+                        n=1, storage=Array, fft=nothing, Wmax=typemax(Int), nthreads=Threads.nthreads()) where {D,T}
   cands = filter(e -> e.W <= Wmax, kernel_candidates(window, W, σ, T))
   isempty(cands) && throw(ArgumentError("no kernel for window = $window, W = $W, σ = $σ with W ≤ $Wmax"))
   err = [predicted_error(e, N, T, fft) for e in cands]
@@ -221,7 +232,7 @@ function choose_kernels(reltol, N::NTuple{D,Int}, J, ::Type{T}; window=:auto, W=
   # `storage` (an abstract `Type`) does not infer, and juliac --trim rejects it.
   cost = zeros(length(ok))
   for (i, e) in enumerate(ok)
-    cost[i] = kernel_cost(e, Ncost, J, storage, T)
+    cost[i] = kernel_cost(e, Ncost, J, storage, T, nthreads)
   end
   best = ok[cheapest(cost, n)]
   σ === nothing ? [(e, predicted_error(e, N, T, fft)) for e in best] :

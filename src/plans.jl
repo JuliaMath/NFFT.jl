@@ -25,7 +25,7 @@ function fast_plan(::Type{P}, k::AbstractMatrix, N::NTuple{D,Int}, g::GenericOpt
   k = fold_nodes(P, k)
   dims = g.dims; Nd = N[dims]; J = size(k, 2)
   kernels = select_kernels(window, W, σ, g.reltol, error_size(P, Nd), J, T; Ncost=Nd, fft,
-                           n=measure ? MEASURE_CANDIDATES : 1, storage=g.storage)
+                           n=measure ? MEASURE_CANDIDATES : 1, storage=g.storage, nthreads=g.nthreads)
   gridsize = check_gridsize(P, gridsize, Nd, kernels)
   NOut = out_size(N, dims, J)
   build((kernel, acc)) = P{T,D,R}(N, input_size(P, N, dims), NOut, dims, own_nodes(g.storage, k, T),

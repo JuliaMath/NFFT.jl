@@ -174,7 +174,7 @@ function create(::Val{X}, ::Type{T}, ::Val{D}, Np::Ptr{Int64}, J::Int, kp::Ptr{F
   N = ntuple(d -> Int(unsafe_load(Np, d)), Val(D))
   k = copy(unsafe_wrap(Array, kp, (D, J)))
   NFFT.check_nodes(plan_type(X), k)
-  e = first(choose_kernels(reltol, NFFT.error_size(plan_type(X), N), J, T; Ncost=N, Wmax=last(widths(T)))[1])
+  e = first(choose_kernels(reltol, NFFT.error_size(plan_type(X), N), J, T; Ncost=N, Wmax=last(widths(T)), nthreads)[1])
   create_plan(Val(X), T, N, k, e, nthreads, L1, L3)
 end
 
@@ -437,7 +437,7 @@ function create_nnfft(::Type{T}, ::Val{D}, J::Int, kp::Ptr{Float64}, N::Int, yp:
   all(isfinite, kc) && all(isfinite, yc) || throw(ArgumentError("nodes must be finite"))
   y0, Y = NFFT.centre(Val(D), yc)
   k0, K = NFFT.centre(Val(D), kc)
-  outer, e2, n, _ = NFFT.choose_nnfft(reltol, Y, K, N, J, T; Wmax=last(widths(T)))
+  outer, e2, n, _ = NFFT.choose_nnfft(reltol, Y, K, N, J, T; Wmax=last(widths(T)), nthreads)
   φ = TableWindow(outer.window isa KaiserBessel, outer.W, outer.β, outer.e0)
   ys, xs, pre, post = NFFT.nnfft_nodes(Val(D), kc, yc, y0, k0, K, outer, n, φ, nthreads)
   h::Int64 = with_width(outer.W, T) do w
