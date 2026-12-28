@@ -18,12 +18,24 @@
   s
 end
 
-# On the CPU in 2D/3D from W = 8: each row summed in two independent chains. The loop above runs all
-# W FMAs of a row into one accumulator (no reassociation for complex sums), a chain of W · 4 cycles;
-# two chains are 4–14 % faster for W = 10…14 and 1.2–1.7× for W = 16, a little slower for W = 6
-# and, in the full 1D transform, 12 % slower for W = 15.
-@inline function resample_node(g::Array{C,D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {C,D,W,T}
-  (D == 1 || W < 8) && return invoke(resample_node, Tuple{AbstractArray{C,D},NTuple{D,Int},NTuple{D,SVector{W,T}}}, g, off, ws)
+# On the CPU: the row sums above in 1D, in registers over all rows (resample_node_rows) in 3D and on x86 also in
+# 2D. In 2D on ARM two chains per row from W = 8 (resample_node_chains): the registers take 1.05–1.2× their time on
+# an M1 Max, where the few rows of a node do not pay for the final sum.
+@inline function resample_node(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {T<:Union{Float32,Float64},D,W}
+  if D >= 3 || (D == 2 && ROWS_IN_2D)
+    GC.@preserve g resample_node_rows(g, off, ws)
+  elseif D == 2 && W >= 8
+    resample_node_chains(g, off, ws)
+  else
+    invoke(resample_node, Tuple{AbstractArray{Complex{T},D},NTuple{D,Int},NTuple{D,SVector{W,T}}}, g, off, ws)
+  end
+end
+const ROWS_IN_2D = Sys.ARCH === :x86_64
+
+# Each row summed in two independent chains. The loop above runs all W FMAs of a row into one accumulator (no
+# reassociation for complex sums), a chain of W · 4 cycles; two chains are 4–14 % faster for W = 10…14 and 1.2–1.7×
+# for W = 16, a little slower for W = 6.
+@inline function resample_node_chains(g::AbstractArray{C,D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {C,D,W,T}
   s = zero(C)
   @inbounds for It in CartesianIndices(ntuple(_ -> Base.OneTo(W), Val(D - 1)))
     wt = prod(ntuple(d -> ws[d+1][It[d]], Val(D - 1)); init=one(T))
@@ -43,6 +55,66 @@ end
     Base.@_inline_meta
     @inbounds begin $(ex...) end
     a1 + a2
+  end
+end
+
+# The rows, weighted by w₂⋯w_D, added up as vectors of 2W reals; w₁ is applied once per node to the sum. A grid
+# value takes one FMA, and the complex row needs no weights duplicated for the real and the imaginary part, which
+# costs AVX2 a shuffle per register and row. ROWS rows go into separate sums, so that more FMAs are in flight;
+# from W = 13 (Float64) on their registers no longer fit into the 16 of AVX2. 3D direct transforms with W = 8…12
+# take 0.65–0.87 of the time of the two chains on Zen 2 and 0.8–1.0 on an M1 Max.
+const ROW_REGISTER = 32    # bytes: one register of AVX2, two of NEON
+
+@generated function resample_node_rows(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {T,D,W}
+  # the row in registers of V reals, the rest in halves: (first real, length)
+  V = ROW_REGISTER ÷ sizeof(T); parts = Tuple{Int,Int}[]; i = 0
+  while i < 2W
+    l = V
+    while i + l > 2W; l ÷= 2; end
+    push!(parts, (i, l)); i += l
+  end
+  ROWS = length(parts) <= 6 ? 2 : 1
+  acc(r, c) = Symbol(:a, r, :_, c)
+  addrow(r, j) = quote
+    wt = ws[2][$j] * w3
+    p = p3 + ($j - 1) * stride
+    $([:($(acc(r, c)) = vmuladd(wt, vload(p + $(i * sizeof(T)), Val($l)), $(acc(r, c)))) for (c, (i, l)) in enumerate(parts)]...)
+  end
+  real_of(r, x) = (c = findlast(q -> q[1] <= x, parts); :($(acc(r, c))[$(x - parts[c][1] + 1)].value))
+  # the sum over a row as a tree: a chain of W additions per node would dominate in 2D
+  tree(x) = length(x) == 1 ? x[1] : (n = length(x) ÷ 2; :($(tree(x[1:n])) + $(tree(x[n+1:end]))))
+  dot1(im) = tree([:(ws[1][$(i + 1)] * $(tree([real_of(r, 2i + im) for r in 1:ROWS]))) for i in 0:W-1])
+  quote
+    Base.@_inline_meta
+    $((:($(acc(r, c)) = $(Expr(:tuple, (:(VecElement(zero(T))) for _ in 1:l)...))) for r in 1:ROWS for (c, (_, l)) in enumerate(parts))...)
+    stride = size(g, 1) * $(2sizeof(T))
+    @inbounds begin
+      for It in $(CartesianIndices(ntuple(_ -> W, D - 2)))
+        w3 = $(Expr(:call, :*, :(one(T)), (:(ws[$(d + 2)][It[$d]]) for d in 1:D-2)...))
+        p3 = Ptr{T}(pointer(g, LinearIndices(g)[off[1]+1, off[2]+1, (Base.tail(Base.tail(off)) .+ Tuple(It))...]))
+        for j in 1:$ROWS:$(W - ROWS + 1)
+          $((addrow(r, :(j + $(r - 1))) for r in 1:ROWS)...)
+        end
+        $((addrow(1, j) for j in W-W%ROWS+1:W)...)
+      end
+      complex($(dot1(0)), $(dot1(1)))
+    end
+  end
+end
+
+# Vectors of L reals: load from an unaligned address, and s·x + a.
+@inline vload(p::Ptr{T}, ::Val{L}) where {T,L} = unsafe_load(Ptr{NTuple{L,VecElement{T}}}(p))
+@generated function vmuladd(s::T, x::NTuple{L,VecElement{T}}, a::NTuple{L,VecElement{T}}) where {T,L}
+  t = T == Float64 ? "double" : "float"
+  ir = """
+    %i = insertelement <$L x $t> undef, $t %0, i32 0
+    %s = shufflevector <$L x $t> %i, <$L x $t> undef, <$L x i32> zeroinitializer
+    %m = fmul contract <$L x $t> %s, %1
+    %r = fadd contract <$L x $t> %m, %2
+    ret <$L x $t> %r"""
+  quote
+    Base.@_inline_meta
+    Base.llvmcall($ir, NTuple{L,VecElement{T}}, Tuple{T,NTuple{L,VecElement{T}},NTuple{L,VecElement{T}}}, s, x, a)
   end
 end
 

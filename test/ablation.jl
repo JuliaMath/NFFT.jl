@@ -8,10 +8,10 @@ using FFTW
   switches = [(fft=:full,), (fft=:unpruned,), (fft=:pruned_fftw,), (interp=:global,), (interp=:buffer,), (halo=false,),
               (flush=:globallock,), (flush=:atomic,), (halo=false, flush=:atomic), (flush=:reentrant,),
               (halo=false, flush=:reentrant), (halo=false, wrap=:index), (halo=false, wrap=:index, flush=:reentrant),
-              (window=:fullhorner,), (coords=:permutation,), (rowdot2=false,),
+              (window=:fullhorner,), (coords=:permutation,), (rowregs=false,),
               (prefetch=false,), (ablated=true,), (slide=false,), (schedule=:chunks,), (bufs=:pertile,),
               (schedule=:chunks, bufs=:pertile), (interp=:global, window=:fullhorner, coords=:permutation),
-              (fft=:full, flush=:reentrant, halo=false, window=:fullhorner, coords=:permutation, rowdot2=false,
+              (fft=:full, flush=:reentrant, halo=false, window=:fullhorner, coords=:permutation, rowregs=false,
                prefetch=false, slide=false, schedule=:chunks, bufs=:pertile),
               (fft=:full, halo=false, wrap=:index, flush=:reentrant, coords=:permutation, slide=false, schedule=:chunks)]
   for N in ((3000,), (60, 50), (24, 20, 28))

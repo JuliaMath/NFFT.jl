@@ -286,12 +286,12 @@ const ABL_SINGLES = [("default", nothing, nothing), ("fft=FFTW", "FFTW", nothing
                      ("fft=FFTW;fft=pruned_fftw", "FFTW", "fft=pruned_fftw"),
                      [(s, nothing, s) for s in ["ablated=true", "interp=global", "interp=buffer", "halo=false", "halo=false;wrap=index",
                                                 "flush=globallock", "flush=reentrant", "flush=atomic", "window=fullhorner",
-                                                "coords=permutation", "rowdot2=false", "prefetch=false", "slide=false",
+                                                "coords=permutation", "rowregs=false", "prefetch=false", "slide=false",
                                                 "schedule=chunks", "bufs=pertile", "stagetasks=all"]]...]
 # path steps: (name, ablation switch or "fft=FFTW" for the backend or "tile" for 0.14's tile edge)
 const ABL_PATHS = [
   ("0.14", "NFFT.jl 0.14", "NFFT 0.14",
-   ["fft=FFTW", "fft=full", "flush=reentrant", "halo=false", "window=fullhorner", "coords=permutation", "rowdot2=false",
+   ["fft=FFTW", "fft=full", "flush=reentrant", "halo=false", "window=fullhorner", "coords=permutation", "rowregs=false",
     "prefetch=false", "tile", "slide=false", "schedule=chunks", "bufs=pertile"]),
   ("finufft", "FINUFFT 2.6-dev", "FINUFFT",
    ["fft=FFTW", "fft=full", "halo=false", "wrap=index", "flush=reentrant", "coords=permutation", "slide=false",

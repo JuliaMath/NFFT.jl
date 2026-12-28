@@ -26,7 +26,8 @@
 #   coefficients)
 # * `coords`: `:sorted` (default: node coordinates copied in tile order at plan time),
 #   `:permutation` (read from the node matrix through the permutation)
-# * `rowdot2`: `true` (default: two FMA chains per row in 2D/3D from W = 8), `false` (one chain)
+# * `rowregs`: `true` (default: the rows of a node added up in registers in 3D and on x86 in 2D, otherwise two
+#   FMA chains per row from W = 8), `false` (one chain per row)
 # * `prefetch`: `true` (default: the output 6 nodes ahead prefetched for writing in the trafo, the
 #   value 16 nodes ahead in the adjoint), `false` (neither)
 # * `slide`: `true` (default: sliding buffer of the 3D adjoint), `false` (one flush per tile)
@@ -39,7 +40,7 @@
 # * `ablated`: `false` (default), `true` (an AblatedCore even with every other switch at its default:
 #   the control that times the copies of the loops against the default core)
 const ABLATION_DEFAULT = (fft=:passes, interp=:auto, halo=true, wrap=:copy, flush=:tilelocks, window=:evenodd,
-                          coords=:sorted, rowdot2=true, prefetch=true, slide=true, schedule=:dynamic,
+                          coords=:sorted, rowregs=true, prefetch=true, slide=true, schedule=:dynamic,
                           bufs=:pertask, stagetasks=:limited, ablated=false)
 const ABLATION = Ref(ABLATION_DEFAULT)
 
@@ -54,8 +55,8 @@ function ablate!(; kwargs...)
   a.schedule in (:dynamic, :chunks) || throw(ArgumentError("schedule = $(a.schedule)"))
   a.bufs in (:pertask, :pertile) || throw(ArgumentError("bufs = $(a.bufs)"))
   a.stagetasks in (:limited, :all) || throw(ArgumentError("stagetasks = $(a.stagetasks)"))
-  all(s -> s isa Bool, (a.halo, a.rowdot2, a.prefetch, a.slide, a.ablated)) ||
-    throw(ArgumentError("halo, rowdot2, prefetch, slide and ablated are Bool"))
+  all(s -> s isa Bool, (a.halo, a.rowregs, a.prefetch, a.slide, a.ablated)) ||
+    throw(ArgumentError("halo, rowregs, prefetch, slide and ablated are Bool"))
   a.interp === :global && !a.halo && throw(ArgumentError("interp = :global needs the halo"))
   a.wrap in (:copy, :index) || throw(ArgumentError("wrap = $(a.wrap)"))
   a.wrap === :index && a.halo && throw(ArgumentError("wrap = :index needs halo = false"))
@@ -166,7 +167,7 @@ Base.size(x::PermutedNodes) = size(x.perm)
   ntuple(d -> @inbounds(x.k[d, j]), Val(D))
 end
 
-# One row chain instead of rowdot2 (the generic method of resample_node).
+# One chain per row (the generic method of resample_node).
 @inline resample_node1(g::AbstractArray{C,D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {C,D,W,T} =
   invoke(resample_node, Tuple{AbstractArray{C,D},NTuple{D,Int},NTuple{D,SVector{W,T}}}, g, off, ws)
 
@@ -213,7 +214,7 @@ function trafo_core!(out, a::AblatedCore, f)
   @stage :resampling begin
     rb = resampling_bufs(c)
     sched = Val(s.schedule); pf = Val(s.prefetch)
-    node = s.rowdot2 ? resample_node : resample_node1
+    node = s.rowregs ? resample_node : resample_node1
     if s.wrap === :index
       ab_resample_wrap!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, h[1], rb, node, sched, pf)
     elseif s.interp === :global

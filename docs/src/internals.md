@@ -225,7 +225,7 @@ Two internal tools (not part of the API, for measurements only) take the impleme
   transform reads the grid with the wrap resolved per index, as FINUFFT does), `flush` (one global
   lock, a `ReentrantLock`, or atomic additions instead of the tile locks), `window` (a Horner chain
   per piece instead of the even/odd evaluation), `coords` (node coordinates read through the
-  sorting permutation instead of a sorted copy), `rowdot2`, `prefetch`, `slide` (no sliding buffer
+  sorting permutation instead of a sorted copy), `rowregs`, `prefetch`, `slide` (no sliding buffer
   in 3D), `schedule` (contiguous chunks of tiles instead of a shared counter), `bufs` (one buffer
   per tile instead of per task) and `stagetasks = :all` (every stage of a small transform on all
   threads instead of the number `stage_tasks` estimates); `ablated = true` makes the copies of the

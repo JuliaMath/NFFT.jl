@@ -59,9 +59,16 @@ end
 # W = 4…11, σ = 1.25…4: 1.00, 0.83–1.11, the kernel chosen takes on average 0.4 % (at most 11 %) longer
 # than the fastest one of that sweep. Per tap a = 0.43 ns (1D), 0.057 ns (2D), 0.046 ns (3D);
 # b = 0.10–0.21 ns; c = 0.4–0.6 ms.
-const COST_COEF = Dict(1 => [4.30e-07, 0.0, 2.14e-07, 0.403],
-                       2 => [5.72e-08, 8.09e-07, 1.73e-07, 0.440],
-                       3 => [4.64e-08, 1.51e-06, 1.01e-07, 0.565])
+# These hold for ARM. On x86 the FFT costs about twice as much against the taps, which favours smaller grids:
+# fitted on an EPYC 7702 (Zen 2, 8 threads) over the same densities, σ = 1.25…4. In 3D the kernel chosen there takes
+# on average 1.6 % longer than the fastest one of the sweep, with the coefficients of the M1 Max 3–4 %.
+const COST_COEF_ARM = Dict(1 => [4.30e-07, 0.0, 2.14e-07, 0.403],
+                           2 => [5.72e-08, 8.09e-07, 1.73e-07, 0.440],
+                           3 => [4.64e-08, 1.51e-06, 1.01e-07, 0.565])
+const COST_COEF_X86 = Dict(1 => [6.81e-07, 0.0, 4.60e-07, 0.244],
+                           2 => [6.55e-08, 1.07e-06, 1.78e-07, 0.648],
+                           3 => [6.31e-08, 1.94e-06, 2.99e-07, 0.887])
+const COST_COEF = Sys.ARCH in (:x86_64, :i686) ? COST_COEF_X86 : COST_COEF_ARM
 
 cost_terms(::Type{<:Array}, D, W, M, J, T) = (J * W^D, J * W, M * log2(M), 1.0)
 default_cost(::Type{<:Array}, T) = COST_COEF
