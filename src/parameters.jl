@@ -1,7 +1,7 @@
 # Parameter choice: window, width W, oversampling σ and the window's shape parameters from a
 # table of optimised kernels, by predicted error and a fitted cost model.
 #
-# data/kernel_table.csv: for each window family, W = 4…16 and σ = 1.20:0.05:2.50 and 2.75:0.25:4 the
+# data/kernel_table.csv: for each window family, W = 3…16 and σ = 1.20:0.05:2.50 and 2.75:0.25:4 the
 # shape parameters that minimise the worst-mode aliasing estimate max_ξ √(Σ_{r≠0} φ̂(ξ+r)²)/|φ̂(ξ)|
 # (est_max), the RMS of that ratio over the kept modes (est_rms, the error for random nodes), the alias sum
 # est_wc = max_ξ Σ_{r≠0} |φ̂(ξ+r)|/|φ̂(ξ)| over |r| ≤ 6, and the bound for any nodes

@@ -242,16 +242,20 @@ function real_correction_adjoint!(f, g, c, N::NTuple{D,Int}, nthreads) where {D}
 end
 
 function trafo_core!(out, c::RealCore{S}, f) where {S}
-  threaded_fill!(c.F, 0, c.nthreads)
-  real_correction!(c.F, f, c.cfwd, c.N, c.nthreads)
-  r2r!(c.F, c.passes, Val(S))
-  real_resample!(out, c, c.F)
+  with_team(c.nthreads) do
+    threaded_fill!(c.F, 0, c.nthreads)
+    real_correction!(c.F, f, c.cfwd, c.N, c.nthreads)
+    length(c.N) == 1 ? without_team(() -> r2r!(c.F, c.passes, Val(S))) : r2r!(c.F, c.passes, Val(S))
+    real_resample!(out, c, c.F)
+  end
 end
 
 function adjoint_core!(f, c::RealCore{S}, vals) where {S}
-  real_resample_adjoint!(c.F, c, vals)
-  r2r_transposed!(c.F, c.passes, Val(S))
-  real_correction_adjoint!(f, c.F, c.cadj, c.N, c.nthreads)
+  with_team(c.nthreads) do
+    real_resample_adjoint!(c.F, c, vals)
+    length(c.N) == 1 ? without_team(() -> r2r_transposed!(c.F, c.passes, Val(S))) : r2r_transposed!(c.F, c.passes, Val(S))
+    real_correction_adjoint!(f, c.F, c.cadj, c.N, c.nthreads)
+  end
 end
 
 # The stages between the stored points F and the nodes, and the DCT-I/DST-I with its transpose.

@@ -206,33 +206,37 @@ end
 
 # out: (L, J), f: (L, N…)
 function trafo_batch!(out, c::BatchCore{D}, f) where {D}
-  h = halo(c.W); g = interior_b(c.gp, h)
-  if D == 1
-    threaded_fill!(c.F, 0, c.nthreads)
-    correction_F!(c.F, f, c, false)
-    apply!(c.fwd, c.F)
-    transpose_F!(g, c.F, false, c.nthreads)
-  else
-    threaded_fill!(c.gp, 0, c.nthreads)
-    correction_b!(g, f, c, false)
-    apply!(c.fwd, g)
+  with_team(c.nthreads) do
+    h = halo(c.W); g = interior_b(c.gp, h)
+    if D == 1
+      threaded_fill!(c.F, 0, c.nthreads)
+      correction_F!(c.F, f, c, false)
+      apply!(c.fwd, c.F)
+      transpose_F!(g, c.F, false, c.nthreads)
+    else
+      threaded_fill!(c.gp, 0, c.nthreads)
+      correction_b!(g, f, c, false)
+      apply!(c.fwd, g)
+    end
+    fill_halo!(c.gp, h, c.nthreads, 2:ndims(c.gp))
+    resample_b!(out, c)
   end
-  fill_halo!(c.gp, h, c.nthreads, 2:ndims(c.gp))
-  resample_b!(out, c)
 end
 
 function adjoint_batch!(f, c::BatchCore{D}, vals) where {D}
-  h = halo(c.W); g = interior_b(c.gp, h)
-  threaded_fill!(c.gp, 0, c.nthreads)
-  resample_adjoint_b!(c, vals)
-  fold_halo!(c.gp, h, c.nthreads, 2:ndims(c.gp))
-  if D == 1
-    transpose_F!(g, c.F, true, c.nthreads)
-    apply!(c.bwd, c.F)
-    correction_F!(c.F, f, c, true)
-  else
-    apply!(c.bwd, g)
-    correction_b!(g, f, c, true)
+  with_team(c.nthreads) do
+    h = halo(c.W); g = interior_b(c.gp, h)
+    threaded_fill!(c.gp, 0, c.nthreads)
+    resample_adjoint_b!(c, vals)
+    fold_halo!(c.gp, h, c.nthreads, 2:ndims(c.gp))
+    if D == 1
+      transpose_F!(g, c.F, true, c.nthreads)
+      apply!(c.bwd, c.F)
+      correction_F!(c.F, f, c, true)
+    else
+      apply!(c.bwd, g)
+      correction_b!(g, f, c, true)
+    end
   end
   f
 end

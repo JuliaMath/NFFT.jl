@@ -64,15 +64,20 @@ end
 # from W = 13 (Float64) on their registers no longer fit into the 16 of AVX2. 3D direct transforms with W = 8…12
 # take 0.65–0.87 of the time of the two chains on Zen 2 and 0.8–1.0 on an M1 Max.
 const ROW_REGISTER = 32    # bytes: one register of AVX2, two of NEON
-
-@generated function resample_node_rows(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {T,D,W}
-  # the row in registers of V reals, the rest in halves: (first real, length)
-  V = ROW_REGISTER ÷ sizeof(T); parts = Tuple{Int,Int}[]; i = 0
+# A row of W complex values in registers, the rest in halves, so that nothing beyond the support is touched:
+# (first real, length) of each.
+function row_registers(W, T)
+  parts = Tuple{Int,Int}[]; i = 0
   while i < 2W
-    l = V
+    l = ROW_REGISTER ÷ sizeof(T)
     while i + l > 2W; l ÷= 2; end
     push!(parts, (i, l)); i += l
   end
+  parts
+end
+
+@generated function resample_node_rows(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {T,D,W}
+  parts = row_registers(W, T)
   ROWS = length(parts) <= 6 ? 2 : 1
   acc(r, c) = Symbol(:a, r, :_, c)
   addrow(r, j) = quote
@@ -102,22 +107,6 @@ const ROW_REGISTER = 32    # bytes: one register of AVX2, two of NEON
   end
 end
 
-# Vectors of L reals: load from an unaligned address, and s·x + a.
-@inline vload(p::Ptr{T}, ::Val{L}) where {T,L} = unsafe_load(Ptr{NTuple{L,VecElement{T}}}(p))
-@generated function vmuladd(s::T, x::NTuple{L,VecElement{T}}, a::NTuple{L,VecElement{T}}) where {T,L}
-  t = T == Float64 ? "double" : "float"
-  ir = """
-    %i = insertelement <$L x $t> undef, $t %0, i32 0
-    %s = shufflevector <$L x $t> %i, <$L x $t> undef, <$L x i32> zeroinitializer
-    %m = fmul contract <$L x $t> %s, %1
-    %r = fadd contract <$L x $t> %m, %2
-    ret <$L x $t> %r"""
-  quote
-    Base.@_inline_meta
-    Base.llvmcall($ir, NTuple{L,VecElement{T}}, Tuple{T,NTuple{L,VecElement{T}},NTuple{L,VecElement{T}}}, s, x, a)
-  end
-end
-
 # w₁·v is formed once per node, so every grid point of a row takes one FMA.
 @inline function resample_adjoint_node!(g::AbstractArray{C,D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}, v) where {C,D,W,T}
   w1v = ws[1] .* convert(C, v)
@@ -129,6 +118,38 @@ end
     end
   end
   g
+end
+
+# On the CPU: the same row updates with w₁·v and the rows in registers, in 3D and for wide windows in 2D. LLVM vectorises
+# the loop above by itself, but not equally well for every W. Time against the loop, one thread, result equal up to
+# rounding: 3D on an EPYC 7702 0.72–0.75 for W ≥ 12 and 0.97–1.02 below, on an M1 Max 0.81 for W = 6 and 0.93–1.02
+# for the others; 2D in Float64 for W ≥ 9 0.71–0.92 and 0.84–0.95. In 2D with narrower windows and in Float32 the loop
+# is mostly faster.
+@inline resample_adjoint_node!(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}, v) where {T<:Union{Float32,Float64},D,W} =
+  D >= 3 || (D == 2 && T === Float64 && W >= 9) ? GC.@preserve(g, resample_adjoint_node_rows!(g, off, ws, v)) :
+    invoke(resample_adjoint_node!, Tuple{AbstractArray{Complex{T},D},NTuple{D,Int},NTuple{D,SVector{W,T}},Any}, g, off, ws, v)
+
+@generated function resample_adjoint_node_rows!(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}, v) where {T,D,W}
+  parts = row_registers(W, T)
+  w1v(i) = :(VecElement(ws[1][$(i ÷ 2 + 1)] * $(iseven(i) ? :vr : :vi)))
+  quote
+    Base.@_inline_meta
+    vr = T(real(v)); vi = T(imag(v))
+    stride = size(g, 1) * $(2sizeof(T))
+    @inbounds begin
+      $((:($(Symbol(:x, c)) = $(Expr(:tuple, (w1v(i + m) for m in 0:l-1)...))) for (c, (i, l)) in enumerate(parts))...)
+      for It in $(CartesianIndices(ntuple(_ -> W, D - 2)))
+        w3 = $(Expr(:call, :*, :(one(T)), (:(ws[$(d + 2)][It[$d]]) for d in 1:D-2)...))
+        p3 = Ptr{T}(pointer(g, LinearIndices(g)[off[1]+1, off[2]+1, (Base.tail(Base.tail(off)) .+ Tuple(It))...]))
+        for j in 1:W
+          wt = ws[2][j] * w3
+          p = p3 + (j - 1) * stride
+          $((:(vstore!(p + $(i * sizeof(T)), vmuladd(wt, $(Symbol(:x, c)), vload(p + $(i * sizeof(T)), Val($l))))) for (c, (i, l)) in enumerate(parts))...)
+        end
+      end
+    end
+    g
+  end
 end
 
 # Resampling from a private copy of each tile with its halo, or directly from the padded grid for
@@ -145,6 +166,7 @@ function resample!(out, gp, K::SymKernel{W}, b::Binned{D}, Ñ, bufs, cp=tile_cop
   units = TileUnits(b, b.order1, unit_limit(b, W, size(bufs[1], 1), length(bufs), TRAFO_UNIT))
   next = Threads.Atomic{Int}(1)
   tasks(min(length(bufs), length(units))) do it
+    next[] > length(units) && return      # a part claimed after the others have done all the work
     buf = bufs[it]
     fill!(buf, 0)
     while (i = Threads.atomic_add!(next, 1)) <= length(units)

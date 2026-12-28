@@ -39,7 +39,7 @@ end
 # Offset and window weights of node x in one dimension.
 @inline function support(K::SymKernel{W,H,NE,NO,T}, x, Ñ::Int) where {W,H,NE,NO,T}
   off, s = support_offset(x, Ñ, W, T)
-  off, weights(K, s)
+  off, cpu_weights(K, s)
 end
 
 # Kept modes −N÷2 … N−N÷2−1 sit in the two corners of the oversampled grid (1-based ranges).

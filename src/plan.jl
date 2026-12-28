@@ -64,22 +64,26 @@ end
 resampling_bufs(c::NFFTCore) = view(c.bufs, 1:c.nt.resampling)
 
 function trafo_core!(out, c::NFFTCore, f)
-  h = halo(c.W); g = interior(c.gp, h, c.Ñ)
-  @stage :zero zero_runs!(c.gp, c.zruns, c.nt.zero)
-  @stage :correction resampling_correction_core!(g, f, c.invphi, c.N, c.Ñ, c.nt.correction)
-  @stage :fft apply!(c.fwd, g)
-  @stage :halo fill_halo!(c.gp, h, c.nt.halo; Ñs=c.Ñ)
-  @stage :resampling resample!(out, c.gp, c.kernel, c.binned, c.Ñ, resampling_bufs(c))
+  with_team(maximum(c.nt)) do
+    h = halo(c.W); g = interior(c.gp, h, c.Ñ)
+    @stage :zero zero_runs!(c.gp, c.zruns, c.nt.zero)
+    @stage :correction resampling_correction_core!(g, f, c.invphi, c.N, c.Ñ, c.nt.correction)
+    @stage :fft apply!(c.fwd, g)
+    @stage :halo fill_halo!(c.gp, h, c.nt.halo; Ñs=c.Ñ)
+    @stage :resampling resample!(out, c.gp, c.kernel, c.binned, c.Ñ, resampling_bufs(c))
+  end
   out
 end
 
 function adjoint_core!(f, c::NFFTCore, vals)
-  h = halo(c.W); g = interior(c.gp, h, c.Ñ)
-  @stage :zero threaded_fill!(c.gp, 0, c.nt.zero)
-  @stage :resampling resample_adjoint!(c.gp, c.kernel, c.binned, vals, c.Ñ, c.locks, resampling_bufs(c))
-  @stage :halo fold_halo!(c.gp, h, c.nt.halo; Ñs=c.Ñ)
-  @stage :fft apply!(c.bwd, g)
-  @stage :correction resampling_correction_adjoint_core!(f, g, c.invphi, c.N, c.Ñ, c.nt.correction)
+  with_team(maximum(c.nt)) do
+    h = halo(c.W); g = interior(c.gp, h, c.Ñ)
+    @stage :zero threaded_fill!(c.gp, 0, c.nt.zero)
+    @stage :resampling resample_adjoint!(c.gp, c.kernel, c.binned, vals, c.Ñ, c.locks, resampling_bufs(c))
+    @stage :halo fold_halo!(c.gp, h, c.nt.halo; Ñs=c.Ñ)
+    @stage :fft apply!(c.bwd, g)
+    @stage :correction resampling_correction_adjoint_core!(f, g, c.invphi, c.N, c.Ñ, c.nt.correction)
+  end
   f
 end
 

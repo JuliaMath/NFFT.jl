@@ -26,8 +26,8 @@ using LinearAlgebra
 const TRANSFORMS = (:nfft, :rnfft, :nfct, :nfst)
 const TS = (Float64, Float32)
 const DS = 1:3
-widths(::Type{Float64}) = 4:16
-widths(::Type{Float32}) = 4:8
+widths(::Type{Float64}) = 3:16
+widths(::Type{Float32}) = 3:8
 const STRATEGIES = (:single, :slices, :lead, :trail)
 
 # Element types of the input and the output of a transform.
@@ -44,7 +44,7 @@ end
 (w::TableWindow)(z) = w.kb ? kb_window(z, w.W, w.β) : es_window(z, w.W, w.β, w.e0)
 
 plan_type(X) = X === :nfft ? NFFTPlan : X === :rnfft ? RNFFTPlan : X === :nfct ? NFCTPlan : NFSTPlan
-kernel_type(T, W) = SymKernel{W,cld(W, 2),cld(W + 4, 2),(W + 4) ÷ 2,T}
+kernel_type(T, W) = SymKernel{W,NFFT.window_lanes(W, T),cld(W + 4, 2),(W + 4) ÷ 2,T}
 
 # The core of one transform (no batch), on the grid of NFFT.jl for oversampling σ.
 function make_core(::Val{X}, ::Type{T}, k, N::NTuple{D,Int}, σ, W, φ::F, kernel, nthreads) where {X,T,D,F}

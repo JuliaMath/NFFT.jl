@@ -100,11 +100,15 @@ struct PassFFT{D,P}
   plans::Vector{Vector{P}}
   boxes::Vector{Vector{NTuple{D,UnitRange{Int}}}}
   nthreads::Int                     # tasks per pass at most
+  backend_threads::Bool             # the plans run on threads of the backend
 end
-# The plan type is the join of the plan types of all boxes: concrete for every backend here.
-function PassFFT(plans::Vector, boxes::Vector{Vector{NTuple{D,UnitRange{Int}}}}, nthreads) where {D}
-  P = mapreduce(eltype, typejoin, plans; init=Union{})
-  PassFFT{D,P}([convert(Vector{P}, p) for p in plans], boxes, nthreads)
+# The plan type is that of the vectors, or else the join of the plan types of all boxes: concrete for every backend
+# here, also without passes (1D RNFFT).
+function PassFFT(plans::Vector, boxes::Vector{Vector{NTuple{D,UnitRange{Int}}}}, nthreads;
+                 backend_threads=nthreads > 1 && all(b -> length(b) == 1, boxes)) where {D}
+  P0 = eltype(eltype(plans))
+  P = isconcretetype(P0) ? P0 : mapreduce(eltype, typejoin, plans; init=Union{})
+  PassFFT{D,P}([convert(Vector{P}, p) for p in plans], boxes, nthreads, backend_threads)
 end
 
 # `Val(dir)` selects the transform (:fwd forward, :bwd unnormalised backward; a type, so that the
@@ -119,7 +123,7 @@ function PassFFT(fft::AbstractFFTBackend, x::AbstractArray{C,D}, N::NTuple{D,Int
   plans = planning(fft, fft_threads ? fft_nthreads(length(x), nthreads) : 1) do
     [pass_plans(fft, K, [view(x, b...) for b in bs], d) for (d, bs) in zip(order, boxes)]
   end
-  PassFFT(plans, boxes, nthreads)
+  PassFFT(plans, boxes, nthreads; backend_threads=fft_threads && fft_nthreads(length(x), nthreads) > 1)
 end
 
 # The plans of one pass, one per box. FFTW executes a plan on any array of the same size, strides
@@ -156,7 +160,7 @@ end
 
 # No FFT: the core of the NNFFT spreading only resamples.
 PassFFT(::Nothing, x::AbstractArray{C,D}, N, dir; kwargs...) where {C,D} =
-  PassFFT{D,Nothing}(Vector{Nothing}[], Vector{NTuple{D,UnitRange{Int}}}[], 1)
+  PassFFT{D,Nothing}(Vector{Nothing}[], Vector{NTuple{D,UnitRange{Int}}}[], 1, false)
 
 # The full FFT of `g` along all dimensions (the FFT stages of the stage interface).
 function full_fft!(fft, g::AbstractArray{C,D}, dir) where {C,D}
@@ -168,6 +172,10 @@ function full_fft!(fft, g::AbstractArray{C,D}, dir) where {C,D}
 end
 
 function apply!(P::PassFFT, x)
+  P.backend_threads ? without_team(() -> apply_passes!(P, x)) : apply_passes!(P, x)
+end
+
+function apply_passes!(P::PassFFT, x)
   for (ps, bs) in zip(P.plans, P.boxes)
     @maybe_threads min(P.nthreads, length(ps)) :dynamic for i in eachindex(ps)
       apply_pass!(ps[i], view(x, bs[i]...))

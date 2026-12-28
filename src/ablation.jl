@@ -37,11 +37,13 @@
 #   allocated with the plan)
 # * `stagetasks`: `:limited` (default: small transforms run each stage on fewer tasks, see
 #   `stage_tasks`), `:all` (every stage on all threads); changes the default core, no AblatedCore
+# * `team`: `true` (default: the tasks of a transform started once, see team.jl), `false` (tasks started in every stage);
+#   changes the default core, no AblatedCore
 # * `ablated`: `false` (default), `true` (an AblatedCore even with every other switch at its default:
 #   the control that times the copies of the loops against the default core)
 const ABLATION_DEFAULT = (fft=:passes, interp=:auto, halo=true, wrap=:copy, flush=:tilelocks, window=:evenodd,
                           coords=:sorted, rowregs=true, prefetch=true, slide=true, schedule=:dynamic,
-                          bufs=:pertask, stagetasks=:limited, ablated=false)
+                          bufs=:pertask, stagetasks=:limited, team=true, ablated=false)
 const ABLATION = Ref(ABLATION_DEFAULT)
 
 function ablate!(; kwargs...)
@@ -55,8 +57,8 @@ function ablate!(; kwargs...)
   a.schedule in (:dynamic, :chunks) || throw(ArgumentError("schedule = $(a.schedule)"))
   a.bufs in (:pertask, :pertile) || throw(ArgumentError("bufs = $(a.bufs)"))
   a.stagetasks in (:limited, :all) || throw(ArgumentError("stagetasks = $(a.stagetasks)"))
-  all(s -> s isa Bool, (a.halo, a.rowregs, a.prefetch, a.slide, a.ablated)) ||
-    throw(ArgumentError("halo, rowregs, prefetch, slide and ablated are Bool"))
+  all(s -> s isa Bool, (a.halo, a.rowregs, a.prefetch, a.slide, a.team, a.ablated)) ||
+    throw(ArgumentError("halo, rowregs, prefetch, slide, team and ablated are Bool"))
   a.interp === :global && !a.halo && throw(ArgumentError("interp = :global needs the halo"))
   a.wrap in (:copy, :index) || throw(ArgumentError("wrap = $(a.wrap)"))
   a.wrap === :index && a.halo && throw(ArgumentError("wrap = :index needs halo = false"))
@@ -75,8 +77,8 @@ struct AblatedCore{C<:NFFTCore,S<:NamedTuple,K,X,B}
   lock::ReentrantLock
 end
 
-# Whether the switches need an AblatedCore (`stagetasks` acts in `stage_tasks` on the default core).
-needs_ablated_core(a) = a.ablated || merge(a, (stagetasks=:limited,)) !== ABLATION_DEFAULT
+# Whether the switches need an AblatedCore (`stagetasks` acts in `stage_tasks` and `team` in `with_team` on the default core).
+needs_ablated_core(a) = a.ablated || merge(a, (stagetasks=:limited, team=true)) !== ABLATION_DEFAULT
 
 function ablated_core(c::NFFTCore{D,KS,T}, k, a=ABLATION[]) where {D,KS,T}
   a.fft === :passes || c.fft isa FFTWBackend ||
@@ -136,7 +138,7 @@ struct FullKernel{W,P1,T}
 end
 function FullKernel(K::SymKernel{W,H,NE,NO,T}) where {W,H,NE,NO,T}
   half(k) = isodd(k) ? K.even[(k+1)÷2] : K.odd[k÷2]
-  FullKernel{W,NE + NO,T}(ntuple(k -> SVector{W,T}(ntuple(i -> i <= H ? half(k)[i] : (-1)^(k - 1) * half(k)[W+1-i], Val(W))),
+  FullKernel{W,NE + NO,T}(ntuple(k -> SVector{W,T}(ntuple(i -> i <= cld(W, 2) ? half(k)[i] : (-1)^(k - 1) * half(k)[W+1-i], Val(W))),
                                  Val(NE + NO)))
 end
 @generated function weights(K::FullKernel{W,P1,T}, s::T) where {W,P1,T}
@@ -201,56 +203,60 @@ end
 @inline tilebuf(bufs, tb, it, t) = tb[t]
 
 function trafo_core!(out, a::AblatedCore, f)
-  c = a.core; s = a.switches
-  h = halo(c.W); g = interior(c.gp, h, c.Ñ)
-  @stage :zero zero_runs!(c.gp, c.zruns, c.nt.zero)
-  @stage :correction resampling_correction_core!(g, f, c.invphi, c.N, c.Ñ, c.nt.correction)
-  @stage :fft apply!(c.fwd, g)
-  if s.halo
-    @stage :halo fill_halo!(c.gp, h, c.nt.halo; Ñs=c.Ñ)
-  else
-    STAGE_TIMES[findfirst(==(:halo), STAGES)] = 0
-  end
-  @stage :resampling begin
-    rb = resampling_bufs(c)
-    sched = Val(s.schedule); pf = Val(s.prefetch)
-    node = s.rowregs ? resample_node : resample_node1
-    if s.wrap === :index
-      ab_resample_wrap!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, h[1], rb, node, sched, pf)
-    elseif s.interp === :global
-      ab_resample_global!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, rb, node, sched, pf)
+  with_team(maximum(a.core.nt)) do
+    c = a.core; s = a.switches
+    h = halo(c.W); g = interior(c.gp, h, c.Ñ)
+    @stage :zero zero_runs!(c.gp, c.zruns, c.nt.zero)
+    @stage :correction resampling_correction_core!(g, f, c.invphi, c.N, c.Ñ, c.nt.correction)
+    @stage :fft apply!(c.fwd, g)
+    if s.halo
+      @stage :halo fill_halo!(c.gp, h, c.nt.halo; Ñs=c.Ñ)
     else
-      cp = s.halo ? tile_copy! : WrapCopy(h[1], c.Ñ)
-      direct = s.interp === :auto && s.halo ? direct_below(c.kernel, rb) : 0
-      ab_resample!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, rb, a.tilebufs, cp, node, sched, direct, pf)
+      STAGE_TIMES[findfirst(==(:halo), STAGES)] = 0
+    end
+    @stage :resampling begin
+      rb = resampling_bufs(c)
+      sched = Val(s.schedule); pf = Val(s.prefetch)
+      node = s.rowregs ? resample_node : resample_node1
+      if s.wrap === :index
+        ab_resample_wrap!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, h[1], rb, node, sched, pf)
+      elseif s.interp === :global
+        ab_resample_global!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, rb, node, sched, pf)
+      else
+        cp = s.halo ? tile_copy! : WrapCopy(h[1], c.Ñ)
+        direct = s.interp === :auto && s.halo ? direct_below(c.kernel, rb) : 0
+        ab_resample!(out, c.gp, a.kernel, a.xs, c.binned, c.Ñ, rb, a.tilebufs, cp, node, sched, direct, pf)
+      end
     end
   end
   out
 end
 
 function adjoint_core!(f, a::AblatedCore, vals)
-  c = a.core; s = a.switches
-  h = halo(c.W); g = interior(c.gp, h, c.Ñ)
-  @stage :zero threaded_fill!(c.gp, 0, c.nt.zero)
-  @stage :resampling begin
-    fl = s.flush === :globallock ? flush_global! : s.flush === :atomic ? flush_atomic! :
-         s.flush === :reentrant ? flush_nolock! : flush!
-    s.halo || (fl = WrapFlush(fl, h[1], c.Ñ))
-    s.flush === :reentrant && (fl = LockedFlush(a.lock, fl))
-    sched = Val(s.schedule); pf = Val(s.prefetch); rb = resampling_bufs(c)
-    if length(c.N) >= 3 && s.slide
-      ab_resample_adjoint_slide!(c.gp, a.kernel, a.xs, c.binned, vals, c.Ñ, c.locks, rb, a.tilebufs, fl, pf, sched)
-    else
-      ab_resample_adjoint_tiles!(c.gp, a.kernel, a.xs, c.binned, vals, c.Ñ, c.locks, rb, a.tilebufs, fl, pf, sched)
+  with_team(maximum(a.core.nt)) do
+    c = a.core; s = a.switches
+    h = halo(c.W); g = interior(c.gp, h, c.Ñ)
+    @stage :zero threaded_fill!(c.gp, 0, c.nt.zero)
+    @stage :resampling begin
+      fl = s.flush === :globallock ? flush_global! : s.flush === :atomic ? flush_atomic! :
+           s.flush === :reentrant ? flush_nolock! : flush!
+      s.halo || (fl = WrapFlush(fl, h[1], c.Ñ))
+      s.flush === :reentrant && (fl = LockedFlush(a.lock, fl))
+      sched = Val(s.schedule); pf = Val(s.prefetch); rb = resampling_bufs(c)
+      if length(c.N) >= 3 && s.slide
+        ab_resample_adjoint_slide!(c.gp, a.kernel, a.xs, c.binned, vals, c.Ñ, c.locks, rb, a.tilebufs, fl, pf, sched)
+      else
+        ab_resample_adjoint_tiles!(c.gp, a.kernel, a.xs, c.binned, vals, c.Ñ, c.locks, rb, a.tilebufs, fl, pf, sched)
+      end
     end
+    if s.halo
+      @stage :halo fold_halo!(c.gp, h, c.nt.halo; Ñs=c.Ñ)
+    else
+      STAGE_TIMES[findfirst(==(:halo), STAGES)] = 0
+    end
+    @stage :fft apply!(c.bwd, g)
+    @stage :correction resampling_correction_adjoint_core!(f, g, c.invphi, c.N, c.Ñ, c.nt.correction)
   end
-  if s.halo
-    @stage :halo fold_halo!(c.gp, h, c.nt.halo; Ñs=c.Ñ)
-  else
-    STAGE_TIMES[findfirst(==(:halo), STAGES)] = 0
-  end
-  @stage :fft apply!(c.bwd, g)
-  @stage :correction resampling_correction_adjoint_core!(f, g, c.invphi, c.N, c.Ñ, c.nt.correction)
   f
 end
 

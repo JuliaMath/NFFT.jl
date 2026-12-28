@@ -86,14 +86,18 @@ not fit. The sort is part of the plan and costs less than one transform saves in
 
 ## Tasks per stage
 
-Starting a task and waking a sleeping thread costs 10–40 µs, as much as a whole small transform on
-one thread. A plan therefore estimates the work of each stage (zeroing, correction, FFT, halo,
-resampling) from the sizes. If the whole transform is small (below about 0.3 ms on one thread),
-each stage runs on only as many tasks as give each about 10 µs of work; larger transforms use all
-threads in every stage, since a stage on a single task lets the other threads fall asleep and
-waking them for the next stage costs more than it saves. With 8 threads this makes 1D transforms
-of ``10^3`` points and 2D transforms of ``32^2`` 3–4 times faster than with all threads in every
-stage.
+Starting a task and waking a sleeping thread costs 6–40 µs, as much as a whole small transform on
+one thread, and the tasks are started one after the other: with 64 threads a stage waits 0.4 ms before
+it computes. A transform therefore starts its tasks once, as a team. Between the stages (zeroing,
+correction, FFT, halo, resampling) the helpers spin; each stage is cut into parts that the helpers and the
+calling task claim from a counter. The caller claims parts itself until none is left, so a helper that
+starts late, or whose thread is busy, never blocks the transform. On two EPYC 7702 sockets with 64
+threads on one of them, a transform with ``32^3`` modes and as many nodes takes 0.7 instead of 3.1 ms.
+
+A plan also estimates the work of each stage from the sizes. If the whole transform is small (below about
+0.3 ms on one thread), each stage has only as many parts as give each about 10 µs of work, and the team
+is as large as the largest stage needs; larger transforms use all threads. In 1D, where the FFT has threads
+of its own, the team is dismissed during the FFT.
 
 ## The FFT
 
@@ -228,7 +232,7 @@ Two internal tools (not part of the API, for measurements only) take the impleme
   sorting permutation instead of a sorted copy), `rowregs`, `prefetch`, `slide` (no sliding buffer
   in 3D), `schedule` (contiguous chunks of tiles instead of a shared counter), `bufs` (one buffer
   per tile instead of per task) and `stagetasks = :all` (every stage of a small transform on all
-  threads instead of the number `stage_tasks` estimates); `ablated = true` makes the copies of the
+  threads instead of the number `stage_tasks` estimates), `team = false` (tasks started anew in every stage); `ablated = true` makes the copies of the
   loops run with every switch at its default, the control. The list with the details is in
   `src/ablation.jl`.
 

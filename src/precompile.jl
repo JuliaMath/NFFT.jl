@@ -22,7 +22,7 @@ golden_nodes(T, D, J) = reshape(T.(mod.((1:D*J) .* 0.6180339887498949, 1) .- 1 /
       end
       # the kernels have the window width and the window function as type parameters: every
       # width and window the planner can choose
-      for W in 4:16, window in (KaiserBessel(), ExpSemicircle())
+      for W in 3:16, window in (KaiserBessel(), ExpSemicircle())
         p = plan_nfft(NFFTBackend(), k, N; window, W, σ = 2.0)
         f = ones(Complex{T}, N)
         y = p * f

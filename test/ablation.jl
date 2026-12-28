@@ -63,7 +63,7 @@ using FFTW
   try
     NFFT.ablate!(fft=:full)
     @test_throws ArgumentError plan_nfft(k, N)
-    NFFT.ablate!(stagetasks=:all)
+    NFFT.ablate!(stagetasks=:all, team=false)
     q = plan_nfft(k, N; nthreads=3)
     @test q.core isa NFFT.NFFTCore && all(==(3), values(q.core.nt))
     @test q * f ≈ r rtol = 1e-13

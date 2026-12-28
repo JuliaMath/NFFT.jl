@@ -112,19 +112,23 @@ function rnfft_correction_adjoint!(h, H, c::RNFFTCore{D,K,T}, cj=conj) where {D,
 end
 
 function trafo_core!(out, c::RNFFTCore{D}, h) where {D}
-  threaded_fill!(c.H, 0, c.nthreads)
-  rnfft_correction!(c.H, h, c)
-  D > 1 && apply!(c.pfwd, half_view(c))
-  c2r_boxes!(c, Val(true))
-  resample_interior!(c, out)
+  with_team(c.nthreads) do
+    threaded_fill!(c.H, 0, c.nthreads)
+    rnfft_correction!(c.H, h, c)
+    D > 1 && apply!(c.pfwd, half_view(c))
+    D == 1 ? without_team(() -> c2r_boxes!(c, Val(true))) : c2r_boxes!(c, Val(true))
+    resample_interior!(c, out)
+  end
   out
 end
 
 function adjoint_core!(h, c::RNFFTCore{D}, vals) where {D}
-  resample_adjoint_interior!(c, vals)
-  c2r_boxes!(c, Val(false))
-  D > 1 && apply!(c.pbwd, half_view(c))
-  rnfft_correction_adjoint!(h, c.H, c)
+  with_team(c.nthreads) do
+    resample_adjoint_interior!(c, vals)
+    D == 1 ? without_team(() -> c2r_boxes!(c, Val(false))) : c2r_boxes!(c, Val(false))
+    D > 1 && apply!(c.pbwd, half_view(c))
+    rnfft_correction_adjoint!(h, c.H, c)
+  end
   h
 end
 
