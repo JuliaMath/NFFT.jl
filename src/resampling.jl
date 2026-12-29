@@ -4,16 +4,22 @@
 # Base.Cartesian code, and generic in D).
 
 @inline function resample_node(g::AbstractArray{C,D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}) where {C,D,W,T}
+  # The first H points of a row and the rest in two loops, faster for W > 8 than one. One loop for W = 16 in Float32 is
+  # faster on x86, but on ARM LLVM (Julia 1.13) aborts the process on it under --check-bounds=yes, the default of Pkg.test.
+  H = W == 16 && T === Float32 && Sys.ARCH === :x86_64 ? 16 : 8
   s = zero(C)
   @inbounds for It in CartesianIndices(ntuple(_ -> Base.OneTo(W), Val(D - 1)))
     wt = prod(ntuple(d -> ws[d+1][It[d]], Val(D - 1)); init=one(T))
     jt = Base.tail(off) .+ Tuple(It)
-    acc = zero(C)
-    @simd for i in 1:W
-      # @inbounds on the statement itself: on the outer loop it does not reach into @simd
-      @inbounds acc += ws[1][i] * g[off[1]+i, jt...]
+    a = zero(C); b = zero(C)
+    # @inbounds on the statements themselves: on the outer loop it does not reach into @simd
+    @simd for i in 1:min(W, H)
+      @inbounds a += ws[1][i] * g[off[1]+i, jt...]
     end
-    s += wt * acc
+    @simd for i in H+1:W
+      @inbounds b += ws[1][i] * g[off[1]+i, jt...]
+    end
+    s += wt * (a + b)
   end
   s
 end
@@ -126,7 +132,7 @@ end
 # for the others; 2D in Float64 for W ≥ 9 0.71–0.92 and 0.84–0.95. In 2D with narrower windows and in Float32 the loop
 # is mostly faster.
 @inline resample_adjoint_node!(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}, v) where {T<:Union{Float32,Float64},D,W} =
-  D >= 3 || (D == 2 && T === Float64 && W >= 9) ? GC.@preserve(g, resample_adjoint_node_rows!(g, off, ws, v)) :
+  D >= 3 || (D == 2 && (T === Float64 && W >= 9 || Sys.ARCH === :aarch64 && W >= 4)) ? GC.@preserve(g, resample_adjoint_node_rows!(g, off, ws, v)) :
     invoke(resample_adjoint_node!, Tuple{AbstractArray{Complex{T},D},NTuple{D,Int},NTuple{D,SVector{W,T}},Any}, g, off, ws, v)
 
 @generated function resample_adjoint_node_rows!(g::Array{Complex{T},D}, off::NTuple{D,Int}, ws::NTuple{D,SVector{W,T}}, v) where {T,D,W}
@@ -188,17 +194,70 @@ end
 # The sorted nodes r, all in tile t.
 @inline function resample_unit!(out, gp, K, b::Binned{D}, Ñ, buf, cp::CP, direct, t, r) where {D,CP}
   if length(r) < direct
-    g, o = gp, ntuple(_ -> 0, Val(D))
+    gather_nodes!(out, gp, K, b, Ñ, ntuple(_ -> 0, Val(D)), r)
   else
-    g, o = buf, b.origins[t]
+    o = b.origins[t]
     cp(buf, gp, o)
-  end
-  @inbounds for q in r
-    q + 6 <= last(r) && prefetch_w(out, b.perm[q + 6])
-    sw = map(@inline((x, n) -> support(K, x, n)), b.xs[q], Ñ)
-    out[b.perm[q]] = resample_node(g, map(first, sw) .- o, map(last, sw))
+    gather_nodes!(out, buf, K, b, Ñ, o, r)
   end
 end
+
+# The sorted nodes q ∈ r from g, whose first point is the grid point o.
+@inline function gather_nodes!(out, g, K::SymKernel, b::Binned{D}, Ñ, o, r) where {D}
+  each_support(K, b.xs, Ñ, r, blocked_trafo(K, Val(D))) do q, off, ws
+    @inline
+    @inbounds begin
+      q + 6 <= last(r) && prefetch_w(out, b.perm[q + 6])
+      out[b.perm[q]] = resample_node(g, off .- o, ws)
+    end
+  end
+end
+
+# f(q, offsets, weights) for the nodes q ∈ r. With blocks, the windows of WINDOW_BLOCK nodes are evaluated into a
+# buffer on the stack first. The polynomial of the window is one long chain of dependent operations. Evaluated right before the rows
+# of its node, it keeps all their FMAs and stores waiting in the scheduler of the core; from the buffer the rows start
+# at once, and the chains of several nodes overlap. In 1D the copy costs more
+# than it saves.
+const WINDOW_BLOCK = 16
+struct NodeSupport{D,W,T}
+  off::NTuple{D,Int}
+  ws::NTuple{D,SVector{W,T}}
+end
+@inline function each_support(f::F, K::SymKernel{W,H,NE,NO,T}, xs, Ñ::NTuple{D,Int}, r, ::Val{blocks}) where {F,W,H,NE,NO,T,D,blocks}
+  @inline sup(q) = map(@inline((x, n) -> support(K, x, n)), @inbounds(xs[q]), Ñ)
+  if blocks
+    buf = Ref{NTuple{WINDOW_BLOCK,NodeSupport{D,W,T}}}()
+    GC.@preserve buf begin
+      p = Ptr{NodeSupport{D,W,T}}(pointer_from_objref(buf))
+      q0 = first(r) - 1
+      while q0 < last(r)
+        n = min(WINDOW_BLOCK, last(r) - q0)
+        for i in 1:n
+          sw = sup(q0 + i)
+          unsafe_store!(p, NodeSupport{D,W,T}(map(first, sw), map(last, sw)), i)
+        end
+        for i in 1:n
+          s = unsafe_load(p, i)
+          f(q0 + i, s.off, s.ws)
+        end
+        q0 += n
+      end
+    end
+  else
+    for q in r
+      sw = sup(q)
+      f(q, map(first, sw), map(last, sw))
+    end
+  end
+  nothing
+end
+
+# Where the blocks pay in whole transforms with one thread. Direct: narrow windows, on an EPYC 7702 0.86–0.98 of the time for W ≤ 6
+# and 1.02–1.11 for W ≥ 9, on an M1 Max 0.80–0.98 in 3D and 0.98–1.12 in 2D. Adjoint: M1 Max 0.72–0.95 in 2D except
+# Float32 with W = 4, 0.87–0.98 in 3D for W ≤ 6; EPYC 7702 0.93–0.98 in 2D in Float32 for W = 5 and 6, 1.2 for W = 7, no gain otherwise.
+@inline blocked_trafo(::SymKernel{W}, ::Val{D}) where {W,D} = Val(Sys.ARCH === :x86_64 ? D >= 2 && W <= 7 : D == 3 && W <= 6)
+@inline blocked_adjoint(::SymKernel{W,H,NE,NO,T}, ::Val{D}) where {W,H,NE,NO,T,D} =
+  Val(Sys.ARCH === :x86_64 ? D == 2 && T === Float32 && 5 <= W <= 6 : D == 2 ? !(T === Float32 && W <= 4) : D == 3 && W <= 7)
 
 # Copy the tile at origin o with its halo into buf (the part inside the padded grid).
 function tile_copy!(buf, gp, o)
@@ -232,10 +291,12 @@ end
 # late to overlap, so the value 16 nodes ahead is prefetched (2D, W = 10: a quarter more time
 # without).
 @inline function spread_nodes!(buf, K::SymKernel{W}, b::Binned{D}, vals, Ñ, o, r) where {W,D}
-  @inbounds for q in r
-    q + 16 <= last(r) && prefetch(vals, b.perm[q+16])
-    sw = map(@inline((x, m) -> support(K, x, m)), b.xs[q], Ñ)
-    resample_adjoint_node!(buf, map(first, sw) .- o, map(last, sw), vals[b.perm[q]])
+  each_support(K, b.xs, Ñ, r, blocked_adjoint(K, Val(D))) do q, off, ws
+    @inline
+    @inbounds begin
+      q + 16 <= last(r) && prefetch(vals, b.perm[q+16])
+      resample_adjoint_node!(buf, off .- o, ws, vals[b.perm[q]])
+    end
   end
   buf
 end
