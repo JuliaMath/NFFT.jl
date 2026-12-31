@@ -140,10 +140,11 @@ const GPU_COST = Dict(1 => [0.611, 0.0, 1.23e-7, 4.17e-7, 2.68e-8],
 const GPU_COST_F64 = Dict(1 => [0.0640, 0.0, 1.01e-7, 1.25e-6, 0.0],
                           2 => [0.156, 3.58e-6, 5.42e-8, 8.79e-7, 0.0],
                           3 => [0.0859, 0.0, 4.98e-8, 5.71e-7, 0.0])
-# Window sums in Float32 on a Float64 grid, fitted in the same way with `eltype=NFFT.MixedPrecision`.
-const GPU_COST_MIXED = Dict(1 => [0.0640, 0.0, 1.0e-8, 1.25e-6, 1.0e-8],
-                            2 => [0.156, 0.0, 5.0e-9, 8.79e-7, 1.0e-7],
-                            3 => [0.0859, 0.0, 2.0e-9, 5.71e-7, 5.0e-8])
+# Window sums in Float32 on a Float64 grid (`mixed = true`): fitted on an RTX A6000 with the same densities and sizes,
+# W = 4, 6, 8 and σ = 1.25, 1.75; model/measured 0.75–1.2.
+const GPU_COST_MIXED = Dict(1 => [0.0775, 3.33e-7, 7.11e-10, 9.78e-7, 6.63e-8],
+                            2 => [0.0582, 3.65e-7, 2.0e-9, 8.59e-7, 5.76e-8],
+                            3 => [0.0894, 3.5e-7, 3.08e-9, 5.84e-7, 4.16e-8])
 NFFT.default_cost(::Type{<:AbstractGPUArray}, T) = GPU_COST
 NFFT.default_cost(::Type{<:AbstractGPUArray}, ::Type{Float64}) = GPU_COST_F64
 NFFT.default_cost(::Type{<:AbstractGPUArray}, ::Type{NFFT.MixedPrecision}) = GPU_COST_MIXED

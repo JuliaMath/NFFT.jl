@@ -106,19 +106,24 @@ function calibrate_cost(S=Array; eltype::Type{T}=Float64, densities=CALIBRATION_
                         σ=(1.25, 1.5, 2.0, 2.5, 4.0), dims=1:3, sizes=CALIBRATION_SIZES, nrep=3, set=true) where {T}
   coef = Dict{Int,Any}()
   for D in dims
-    rows = vec(map(Iterators.product(densities, W, σ, sizes[D])) do (ρ, w, s, N)
-      j = max(1, round(Int, ρ * prod(N)))
-      k = rand(D, j) .- 0.5
-      p = plan_nfft(NFFTBackend(), k, N; precision_options(T)..., storage=S, W=w, σ=s, reltol=1e-2)
-      q = parameters(p)
-      collect(cost_terms(S, D, q.W, prod(grid_size(q.σ, N)), j, T)), 1e3 * time_plan(p; nrep)
-    end)
+    # called without inference: across the dimensions and storages it takes many minutes for GPU plans
+    rows = [Base.invokelatest(calibration_row, S, T, N, ρ, w, s, nrep)::Tuple{Vector{Float64},Float64}
+            for ρ in densities for w in W for s in σ for N in sizes[D]]
     A = reduce(vcat, permutedims(first(r)) for r in rows)
     t = [last(r) for r in rows]
     coef[D] = Tuple(nonneg_fit(A, t))
   end
   set && set_cost_model!(S, T, merge(Dict{Int,Any}(cost_model(S, T)), coef))
   coef
+end
+
+# Cost terms and measured time (ms) of one configuration of `calibrate_cost`.
+function calibration_row(S, ::Type{T}, N::NTuple{D,Int}, ρ, w, s, nrep) where {T,D}
+  j = max(1, round(Int, ρ * prod(N)))
+  k = rand(D, j) .- 0.5
+  p = plan_nfft(NFFTBackend(), k, N; precision_options(T)..., storage=S, W=w, σ=s, reltol=1e-2)
+  q = parameters(p)
+  collect(Float64, cost_terms(S, D, q.W, prod(grid_size(q.σ, N)), j, T)), 1e3 * time_plan(p; nrep)
 end
 
 # plan options for the element type of a cost model
