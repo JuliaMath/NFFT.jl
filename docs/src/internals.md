@@ -189,7 +189,7 @@ precision; the grid positions themselves were computed in double precision. Each
   memory and resamples its nodes from there. Otherwise one work-item per node and transform reads
   from the padded grid; reads never conflict. The loops over the support are unrolled, so that the
   weights stay in registers.
-- **Adjoint resampling**, single precision and double precision in 1D and 2D: by subproblems. The nodes are binned by the start of
+- **Adjoint resampling**, single precision, double precision in 1D and 2D and in 3D up to ``W = 8``: by subproblems. The nodes are binned by the start of
   their support; one workgroup takes up to 1024 nodes of one bin and adds them into the bin's tile,
   enlarged by the support width, in local memory. The work-items split the pairs of node and support
   point in all dimensions but the first and run along the first, contiguous one, so all of them are
@@ -200,7 +200,7 @@ precision; the grid positions themselves were computed in double precision. Each
   they add floating point numbers atomically. The tile is then added to the grid with atomic additions, for the NFFT and
   RNFFT directly into the periodic grid. The result agrees between calls up to rounding. Bins are
   smaller in 1D and 2D than local memory allows, so that several workgroups share a core.
-- **Adjoint resampling**, double precision, 3D: one workgroup per tile of the grid, which
+- **Adjoint resampling**, double precision, 3D from ``W = 9``: one workgroup per tile of the grid, which
   loads the nodes of the ``2^D`` bins that can reach the tile in chunks into local memory; for each
   node the work-items split the intersection of its support with the tile, and a barrier separates
   the nodes. The tile is written once, without atomic operations, and the result is the same in
