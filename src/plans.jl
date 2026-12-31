@@ -5,7 +5,7 @@
 
 const FastPlan{T,D,R} = Union{NFFTPlan{T,D,R},RNFFTPlan{T,D,R},NFCTPlan{T,D,R},NFSTPlan{T,D,R}}
 
-const NFFT_OPTIONS = (:window, :W, :σ, :fft, :tilesize, :gridsize, :measure)
+const NFFT_OPTIONS = (:window, :W, :σ, :fft, :tilesize, :gridsize, :measure, :mixed)
 
 # Candidates timed with `measure = true`.
 const MEASURE_CANDIDATES = 4
@@ -19,18 +19,19 @@ out_ndims(::NTuple{D,Int}, kwargs) where {D} = Val(out_ndims(Val(D), get(kwargs,
 
 function fast_plan(::Type{P}, k::AbstractMatrix, N::NTuple{D,Int}, g::GenericOptions{T}, ::Val{R}=Val(D - length(g.dims) + 1);
                    window=:auto, W=nothing, σ=nothing, fft=nothing, tilesize=nothing, gridsize=nothing,
-                   measure=false) where {P,D,T,R}
+                   measure=false, mixed=false) where {P,D,T,R}
   fft = fft_option(g.storage, fft, tilesize, gridsize, T)
   measure isa Bool || throw(ArgumentError("measure must be true or false, got $(repr(measure))"))
   k = fold_nodes(P, k)
   dims = g.dims; Nd = N[dims]; J = size(k, 2)
-  kernels = select_kernels(window, W, σ, g.reltol, error_size(P, Nd), J, T; Ncost=Nd, fft,
+  mixed = mixed_option(P, mixed, g.storage, T) && mixed_reaches(window, W, σ, g.reltol, Nd)
+  kernels = select_kernels(window, W, σ, g.reltol, error_size(P, Nd), J, mixed ? MixedPrecision : T; Ncost=Nd, fft,
                            n=measure ? MEASURE_CANDIDATES : 1, storage=g.storage, nthreads=g.nthreads)
   gridsize = check_gridsize(P, gridsize, Nd, kernels)
   NOut = out_size(N, dims, J)
   build((kernel, acc)) = P{T,D,R}(N, input_size(P, N, dims), NOut, dims, own_nodes(g.storage, k, T),
-    kernel, acc, g, fft, tilesize, gridsize,
-    make_engine(P, k, N, dims, kernel, T, fft, tilesize, gridsize, g.nthreads, g.storage)...)
+    kernel, acc, g, fft, tilesize, gridsize, mixed,
+    make_engine(P, k, N, dims, kernel, T, fft, tilesize, gridsize, g.nthreads, g.storage, mixed)...)
   p = build(kernels[1])
   length(kernels) == 1 && return p
   # measure: the cost model cannot see how fast the FFT is for a particular grid size
@@ -108,7 +109,7 @@ function calibrate_cost(S=Array; eltype::Type{T}=Float64, densities=CALIBRATION_
     rows = vec(map(Iterators.product(densities, W, σ, sizes[D])) do (ρ, w, s, N)
       j = max(1, round(Int, ρ * prod(N)))
       k = rand(D, j) .- 0.5
-      p = plan_nfft(NFFTBackend(), k, N; eltype=T, storage=S, W=w, σ=s, reltol=1e-2)
+      p = plan_nfft(NFFTBackend(), k, N; precision_options(T)..., storage=S, W=w, σ=s, reltol=1e-2)
       q = parameters(p)
       collect(cost_terms(S, D, q.W, prod(grid_size(q.σ, N)), j, T)), 1e3 * time_plan(p; nrep)
     end)
@@ -119,6 +120,10 @@ function calibrate_cost(S=Array; eltype::Type{T}=Float64, densities=CALIBRATION_
   set && set_cost_model!(S, T, merge(Dict{Int,Any}(cost_model(S, T)), coef))
   coef
 end
+
+# plan options for the element type of a cost model
+precision_options(::Type{T}) where {T} = (; eltype=T)
+precision_options(::Type{MixedPrecision}) = (; eltype=Float64, mixed=true)
 
 error_size(P, Nd) = Nd
 input_size(P, N, dims) = N
@@ -141,12 +146,14 @@ end
 # The plan is set up on the CPU (parameters, binning, window); a device core moves what the
 # transforms need to the device.
 function make_engine(P, k, N, dims, kernel::KernelEntry, ::Type{T}, fft, tilesize, gridsize, nthreads,
-                     storage) where {T}
+                     storage, mixed=false) where {T}
   Nd = N[dims]; J = size(k, 2)
   L1, L3 = batch_sizes(N, dims); L = L1 * L3
   k = k isa Array ? k : Array(k)
   check_nodes(P, k)
-  if !(storage <: Array) || L == 1
+  if mixed
+    return :single, mixed_core(k, Nd, kernel, T, fft, nthreads, storage, L1, L3)
+  elseif !(storage <: Array) || L == 1
     return :single, make_core(P, k, Nd, kernel, T, fft, tilesize, gridsize, nthreads, storage, L1, L3)
   end
   use_slices(L, J + prod(Nd), nthreads) &&
@@ -212,6 +219,16 @@ function fft_option(storage, fft, tilesize, gridsize, ::Type{T}) where {T}
   something(fft, FFTLBackend())
 end
 
+# `mixed = true`: the window sums of a Float64 plan on a device may run in Float32.
+function mixed_option(P, mixed, storage, ::Type{T}) where {T}
+  mixed isa Bool || throw(ArgumentError("mixed must be true or false, got $(repr(mixed))"))
+  mixed || return false
+  P <: NFFTPlan && !(storage <: Array) && T === Float64 || throw(ArgumentError(
+    "mixed = true is supported for the NFFT with eltype = Float64 on a GPU, got $(nameof(P)) with " *
+    "eltype = $T and storage = $storage"))
+  true
+end
+
 # The grid size of a plan: `nothing` (from σ and W, see `grid_size`) or Ñ per dimension of dims. A
 # given Ñ must hold the oversampled modes (Ñ ≥ σN, the window is designed for σ) and the halo (Ñ ≥ W).
 check_gridsize(P, ::Nothing, Nd::NTuple{D,Int}, kernels) where {D} = nothing
@@ -261,7 +278,7 @@ Base.copy(c::Union{NFFTCore,BatchCore,RNFFTCore,RealCore}) = copy_core(c, c.nthr
 # gets its own work arrays, so that copies can run concurrently.
 function Base.copy(p::FastPlan)
   core = p.strategy === :slices ? single_cores(p.core[1], length(p.core)) : copy(p.core)
-  typeof(p)(p.N, p.Nin, p.NOut, p.dims, p.k, p.kernel, p.accuracy, p.options, p.fft, p.tilesize, p.gridsize, p.strategy,
+  typeof(p)(p.N, p.Nin, p.NOut, p.dims, p.k, p.kernel, p.accuracy, p.options, p.fft, p.tilesize, p.gridsize, p.mixed, p.strategy,
             core)
 end
 
@@ -269,7 +286,7 @@ function AbstractNFFTs.nodes!(p::FastPlan{T}, k::AbstractMatrix) where {T}
   size(k, 1) == length(p.dims) || throw(DimensionMismatch("nodes must have $(length(p.dims)) rows"))
   k = fold_nodes(typeof(p), k)
   p.strategy, p.core = make_engine(typeof(p), k, p.N, p.dims, p.kernel, T, p.fft, p.tilesize, p.gridsize,
-                                                   p.options.nthreads, p.options.storage)
+                                                   p.options.nthreads, p.options.storage, p.mixed)
   p.k = own_nodes(p.options.storage, k, T)
   p.NOut = out_size(p.N, p.dims, size(k, 2))
   p
@@ -278,7 +295,7 @@ end
 function Base.show(io::IO, p::FastPlan{T}) where {T}
   e = p.kernel
   print(io, "$(nameof(typeof(p))){$T} of size $(p.N) along dims $(p.dims) at $(size(p.k, 2)) nodes: ",
-        "$(nameof(typeof(e.window))) window, W = $(e.W), σ = $(e.σ), predicted error $(p.accuracy)")
+        "$(nameof(typeof(e.window))) window, W = $(e.W), σ = $(e.σ), predicted error $(p.accuracy)", p.mixed ? ", window sums in Float32" : "")
 end
 
 # the core of a plan without batch dimensions, for the stage interface

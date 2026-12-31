@@ -73,6 +73,21 @@ NFFT.set_cost_model!(CuArray, Float32, coef)   # in a later session
 
 `measure = true` times the four best candidates of the cost model when the plan is created.
 
+## Window sums in single precision
+
+Many GPUs compute much faster in single than in double precision: on an RTX A6000 the ratio is 32 to 1, on data
+centre GPUs often 2 to 1. For double precision data and a moderate tolerance,
+
+```julia
+p = plan_nfft(k, N; reltol=1e-4, storage=CuArray, mixed=true)
+```
+
+computes the sums over the window in `Float32`; data, grid, FFT and resampling correction stay in
+`Float64`. The rounding errors are part of the predicted error, so `reltol` holds as for every plan. If
+`Float32` does not reach it (below about ``10^{-5}``), the plan computes in `Float64` throughout. The
+transform and its adjoint are then adjoint to each other up to about ``10^{-7}`` instead of ``10^{-16}``.
+The option is off by default and exists for the NFFT only.
+
 ## Run the GPU tests
 
 `test/gpu.jl` compares every transform on the GPU with the CPU plan. It runs with

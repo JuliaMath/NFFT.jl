@@ -65,6 +65,35 @@ isdefined(@__MODULE__, :fftBackends) || (fftBackends = [AbstractFFTsBackend(), F
     @test relerr(Array(q * arrayType(f)), y) < 100 * eps(T)
   end
 
+  # window sums in Float32 on a Float64 grid
+  Float64 in floatTypes && @testset "mixed, N = $N" for N in [(256,), (32, 32), (12, 12, 12)]
+    Random.seed!(3)
+    J = prod(N)
+    k = rand(length(N), J) .- 0.5
+    pndft = NDFTPlan(k, N)
+    f = randn(ComplexF64, N); fHat = randn(ComplexF64, J)
+    for reltol in (1e-2, 1e-5)
+      p = plan_nfft(k, N; reltol, storage=arrayType, fft, mixed=true)
+      @test p.mixed && eltype(p.core.nodes.ss) == Float32
+      # also for data outside the range of Float32
+      for c in (1.0, 1e-60, 1e60)
+        @test relerr(Array(p * arrayType(c .* f)), c .* (pndft * f)) < reltol
+        @test relerr(Array(adjoint(p) * arrayType(c .* fHat)), c .* (adjoint(pndft) * fHat)) < reltol
+      end
+      @test iszero(Array(p * arrayType(zero(f))))
+      @test copy(p).mixed
+      nodes!(p, 0.9 .* k)
+      @test relerr(Array(p * arrayType(f)), NDFTPlan(0.9 .* k, N) * f) < reltol
+    end
+    # a tolerance that Float32 does not reach: all in Float64
+    p = plan_nfft(k, N; reltol=1e-9, storage=arrayType, fft, mixed=true)
+    @test !p.mixed && eltype(p.core.nodes.ss) == Float64
+    @test relerr(Array(p * arrayType(f)), pndft * f) < 1e-9
+    @test_throws ArgumentError plan_nfft(k, N; storage=arrayType, fft, eltype=Float32, reltol=1e-4, mixed=true)
+    @test_throws ArgumentError plan_rnfft(k, N; storage=arrayType, fft, mixed=true)
+    @test_throws ArgumentError plan_nfft(k, N; mixed=true)
+  end
+
   @testset "batch $T, N = $N, dims = $dims" for T in floatTypes,
       (N, dims) in [((4, 256), 2:2), ((256, 4), 1:1), ((3, 32, 32), 2:3), ((24, 24, 2), 1:2), ((2, 12, 12, 12), 2:4)]
     Random.seed!(2)
