@@ -101,6 +101,7 @@ macro plan_fields()
     fft::AbstractFFTBackend
     tilesize::Union{Nothing,Int}
     gridsize::Union{Nothing,Vector{Int}}  # Ñ per dimension of dims; nothing: from σ and W
+    mixed::Bool                       # window sums in Float32 on a Float64 grid (devices)
     strategy::Symbol                  # batch dimensions, see make_engine
     core::Any                         # the engine of the strategy; behind it the transforms are type stable
   end)
@@ -127,6 +128,9 @@ Generic options (every AbstractNFFTs implementation): `reltol` (default 1e-8), `
 * `measure`: `true` times the four parameter sets of lowest predicted cost at plan
   time (transform and adjoint) and keeps the fastest; the cost model cannot see how fast the FFT
   is for a particular grid size
+* `mixed`: `true` lets a Float64 plan on a GPU compute the window sums in Float32, on a grid and with
+  an FFT in Float64, if the plan reaches `reltol` that way (down to about 1e-5; otherwise all of it
+  runs in Float64). Transform and adjoint then agree to about 1e-7 instead of 1e-16. Default `false`
 
 Nodes in [−1, 1] are folded into [−1/2, 1/2] (the NFFT is 1-periodic in each node coordinate), so a
 trajectory slightly beyond the edge needs no clipping; `nodes(p)` returns the folded nodes.
@@ -159,6 +163,11 @@ function make_core(::Type{<:NFFTPlan}, k, Nd, kernel::KernelEntry, ::Type{T}, ff
   c = NFFTCore(k, Nd, Ñ, kernel.W, φ, T, fft, tilesize, nthreads)
   needs_ablated_core(ABLATION[]) ? ablated_core(c, k) : c
 end
+
+# The core of a device plan with window sums in Float32 (`mixed = true`).
+mixed_core(k, Nd, kernel, ::Type{T}, fft, nthreads, storage, L1, L3) where {T} =
+  device_core(storage, k, Nd, plan_grid(kernel, Nd, nothing), kernel.W, window_function(kernel), T, nthreads, L1, L3,
+              fft; mixed=true)
 
 slice_size(c::NFFTCore) = c.N
 

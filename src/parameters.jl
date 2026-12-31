@@ -162,6 +162,21 @@ fft_error(fft, Ñ, ::Type{T}) where {T} = fft isa FFTABackend ? 0.3 * Float64(ep
 predicted_error(e::KernelEntry, N::NTuple{D,Int}, ::Type{T}, fft=nothing) where {D,T} =
   window_error(e, D) + error_floor(N, T) + 10 * Float64(eps(T)) * e.amp + fft_error(fft, grid_size(e.σ, N, e.W), T)
 
+# Element type of the cost and error models of a plan with `mixed = true`: Float64 data, grid and FFT,
+# window sums in Float32. The errors are bounded by those of a Float32 plan (whose grid positions are
+# computed in Float64 as well); the FFT in Float64 only makes them smaller.
+struct MixedPrecision end
+Base.eps(::Type{MixedPrecision}) = eps(Float32)
+predicted_error(e::KernelEntry, N::NTuple{D,Int}, ::Type{MixedPrecision}, fft=nothing) where {D} =
+  predicted_error(e, N, Float32, fft)
+
+# Whether window sums in Float32 reach `reltol` with the user's `window`, `W` and `σ` (with W and σ
+# fixed the tolerance is not checked, as for every plan).
+function mixed_reaches(window, W, σ, reltol, N)
+  window isa CustomWindow || (W !== nothing && σ !== nothing) ||
+    any(e -> predicted_error(e, N, MixedPrecision) <= reltol, kernel_candidates(window, W, σ, MixedPrecision))
+end
+
 grid_size(σ, N) = map(n -> smooth_size(ceil(Int, σ * n)), N)
 # The grid of a plan has at least W points, so that the halo (W points) wraps around it once.
 grid_size(σ, N, W) = map(n -> smooth_size(max(ceil(Int, σ * n), W)), N)

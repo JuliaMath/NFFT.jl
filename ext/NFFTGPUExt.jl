@@ -95,15 +95,23 @@ end
 # Bin edges for the resampling by subproblems: the largest up to `sub_edge` for which the padded
 # tile (B + W per dimension, two values of the accumulation type), a chunk of nodes and the reduction
 # buffer fit into the local memory; the larger the bins, the fewer tile points overlap and are
-# flushed twice. Float32, and Float64 in 1D and 2D (a 3D tile of Float64 is too small to pay off).
+# flushed twice. In Float64 in 3D up to W = 8, with bins of 5 to 8 points: wider windows leave bins
+# of 3 points and less, and the adjoint resampling by tiles is as fast or faster (RTX A6000).
+sub_edges(D, W, ::Type{NFFT.MixedPrecision}) = sub_edges(D, W, Float32)
 function sub_edges(D, W, T)
-  T === Float32 || (T === Float64 && D <= 2) || return nothing
+  T === Float32 || (T === Float64 && (D <= 2 || W <= 8)) || return nothing
+  bytes = D == 3 ? local_bytes(T) : LOCAL_BYTES
   chunk = SUB_CHUNK * (D * W * sizeof(T) + 4D + 2sizeof(T)) + SUB_WORKGROUP * sizeof(T)
   for b in sub_edge(D):-1:1
-    2sizeof(acc_type(T)) * (b + W)^D + chunk <= LOCAL_BYTES && return ntuple(_ -> b, D)
+    2sizeof(acc_type(T)) * (b + W)^D + chunk <= bytes && return ntuple(_ -> b, D)
   end
   nothing
 end
+
+# Whether the direct transform gathers by subproblems too. In Float64 in 3D the small bins make
+# loading the tiles more expensive than gathering from the padded grid (RTX A6000: 1.3× at W = 6,
+# 2× at W = 8).
+gather_by_subs(D, T) = !(D == 3 && T === Float64)
 
 # Accumulation type of the adjoint subproblems: Int32 fixed point for Float32 (Metal has no atomic
 # float additions in local memory), the float itself for Float64 (which Metal does not support).
@@ -131,15 +139,21 @@ const GPU_COST = Dict(1 => [0.611, 0.0, 1.23e-7, 4.17e-7, 2.68e-8],
 # the default sizes are too small for the grid term on a GPU.
 const GPU_COST_F64 = Dict(1 => [0.0640, 0.0, 1.01e-7, 1.25e-6, 0.0],
                           2 => [0.156, 3.58e-6, 5.42e-8, 8.79e-7, 0.0],
-                          3 => [0.208, 4.19e-6, 5.43e-8, 9.70e-7, 0.0])
+                          3 => [0.0859, 0.0, 4.98e-8, 5.71e-7, 0.0])
+# Window sums in Float32 on a Float64 grid (`mixed = true`): fitted on an RTX A6000 with the same densities and sizes,
+# W = 4, 6, 8 and σ = 1.25, 1.75; model/measured 0.75–1.2.
+const GPU_COST_MIXED = Dict(1 => [0.0775, 3.33e-7, 7.11e-10, 9.78e-7, 6.63e-8],
+                            2 => [0.0582, 3.65e-7, 2.0e-9, 8.59e-7, 5.76e-8],
+                            3 => [0.0894, 3.5e-7, 3.08e-9, 5.84e-7, 4.16e-8])
 NFFT.default_cost(::Type{<:AbstractGPUArray}, T) = GPU_COST
 NFFT.default_cost(::Type{<:AbstractGPUArray}, ::Type{Float64}) = GPU_COST_F64
+NFFT.default_cost(::Type{<:AbstractGPUArray}, ::Type{NFFT.MixedPrecision}) = GPU_COST_MIXED
 NFFT.device_cost(S::Type{<:AbstractGPUArray}, T, W, M, J, D) = NFFT.model_cost(S, T, W, M, J, D)
 # Widths whose subproblem tiles do not fit into local memory fall back to the tile kernel or to
 # global atomics: on an M1 Max (Float32, 3D, W = 14) 6–26× slower than the best kernel that fits.
-# Float64 in 3D has no subproblems at all, so there every width is as good.
+# In Float64 in 3D the tile kernel takes over without a loss, so there every width is as good.
 NFFT.device_preferred_width(::Type{<:AbstractGPUArray}, T, W, D) =
-  sub_edges(D, W, T) !== nothing || sub_edges(D, 1, T) === nothing
+  (D == 3 && T === Float64) || sub_edges(D, W, T) !== nothing || sub_edges(D, 1, T) === nothing
 
 # JLArrays (tests) run synchronously and have no `synchronize`
 function NFFT.synchronize(x::AbstractGPUArray)
@@ -420,7 +434,8 @@ end
   ob = @localmem Int32 (C * D,)
   vre = @localmem T (C,)
   vim = @localmem T (C,)
-  red = @localmem T (SUB_WORKGROUP,)
+  red = @localmem real(eltype(vals)) (SUB_WORKGROUP,)
+  R = real(eltype(vals))
   pe = map(b -> Int32(b + W), B)       # tile edges
   pstr = strides_of(pe, Val(D))
   i = li
@@ -430,10 +445,10 @@ end
   end
   q0 = @inbounds sstart[s]; cnt = @inbounds scount[s]
   o = map(*, cart0(UInt32(@inbounds(sbin[s]) - Int32(1)), nb), map(Int32, B))
-  scale = one(T)
+  scale = one(R)
   if A <: Integer
     # largest |re|, |im| of the subproblem's values, reduced in local memory
-    vm = zero(T); i = li
+    vm = zero(R); i = li
     while i < cnt
       v = @inbounds vals[a0, perm[q0 + i], b0]
       vm = max(vm, abs(real(v)), abs(imag(v)))
@@ -448,7 +463,7 @@ end
     end
     @synchronize
     vm = @inbounds red[1]
-    scale = vm > 0 ? T(2^30) / (T(cnt) * vm) : zero(T)
+    scale = vm > 0 ? R(2^30) / (R(cnt) * vm) : zero(R)
   end
   TPN = Int32(W^D ÷ inner_taps(Val(D), Val(W)))     # tasks per node
   qc = Int32(0)
@@ -488,7 +503,7 @@ end
     @synchronize
     qc += Int32(C)
   end
-  isc = scale > 0 ? inv(scale) : zero(T)
+  isc = scale > 0 ? inv(scale) : zero(R)
   ng = prod(n)
   i = li
   while i < Int32(S)
@@ -497,7 +512,7 @@ end
       gi = target_index(o, cart0(UInt32(i), pe), h, n, Val(WRAP))
       if WRAP || all(map((x, m) -> 1 <= x <= m, gi, n))
         cell = Int(linear0(gi, n, Val(D))) + (l - 1) * Int(ng)
-        flush_add!(gv, cell, T(re) * isc, T(im) * isc, G)
+        flush_add!(gv, cell, R(re) * isc, R(im) * isc, G)
       end
     end
     i += gs
@@ -508,7 +523,7 @@ end
 # o .+ (0:B+W-1), from the grid (with WRAP the periodic grid, else the padded one) into local memory,
 # then each work-item resamples nodes from the tile. Gathers from local memory are cheaper than from
 # the grid in global memory.
-@kernel function resample_sub_kernel!(vals, @Const(gv), K, @Const(offs), @Const(ss), @Const(perm),
+@kernel function resample_sub_kernel!(vals, @Const(gv), scales, K, @Const(offs), @Const(ss), @Const(perm),
                                       @Const(sstart), @Const(scount), @Const(sbin), nsub, nb, h, n, L1,
                                       ::Val{D}, ::Val{W}, ::Val{B}, ::Val{S}, ::Type{T}, ::Type{G},
                                       ::Val{WRAP}) where {D,W,B,S,T,G,WRAP}
@@ -528,11 +543,11 @@ end
   while i < Int32(S)
     t = cart0(UInt32(i), pe)
     gi = target_index(o, t, h, n, Val(WRAP))
-    re = zero(T); im = zero(T)
+    re = zero(eltype(gv)); im = zero(eltype(gv))
     if all(map((x, y, m) -> x + y < m, o, t, P))
       re, im = grid_load(gv, Int(linear0(gi, n, Val(D))) + (l - 1) * Int(ng), G)
     end
-    @inbounds tre[i+1] = re; @inbounds tim[i+1] = im
+    @inbounds tre[i+1] = to_tile(re, scales, l); @inbounds tim[i+1] = to_tile(im, scales, l)
     i += gs
   end
   @synchronize
@@ -543,10 +558,25 @@ end
     ws = node_weights(K, ss, q, Val(D))
     off = tile_offset(offs, q, o, Val(D))
     re, im = tile_gather(tre, tim, off, pstr, ws, Val(D), Val(W), G)
-    @inbounds vals[a0, perm[q], b0] = grid_value(eltype(vals), re, im)
+    @inbounds vals[a0, perm[q], b0] = grid_value(eltype(vals), from_tile(re, scales, l), from_tile(im, scales, l))
     a += gs
   end
 end
+
+# Scales of the grids (1, L) for tiles in Float32 of a Float64 grid, whose range they do not cover: the
+# largest |re|, |im| of every grid and its reciprocal (the kernel scales every tile point, and divisions in
+# Float64 are slow on many GPUs); nothing if both have the same precision.
+function grid_scales(g, ::Type{T}, ::Val{D}) where {T,D}
+  R = real(eltype(g))
+  T === R && return nothing
+  m = mapreduce(x -> max(abs(real(x)), abs(imag(x))), max, reshape(g, :, size(g, D + 1)); dims=1, init=zero(R))
+  m .= ifelse.(m .< floatmin(R), one(R), m)
+  m, inv.(m)
+end
+@inline to_tile(x, ::Nothing, l) = x
+@inline to_tile(x, scales, l) = Float32(x * @inbounds(scales[2][l]))
+@inline from_tile(x, ::Nothing, l) = x
+@inline from_tile(x, scales, l) = x * @inbounds(scales[1][l])
 
 # Kernels must not define closures over their local variables (they crash Metal's compiler): helpers.
 @inline tile_offset(offs, q, o, ::Val{D}) where {D} = ntuple(d -> @inbounds(offs[d, q]) - o[d], Val(D))
@@ -631,19 +661,20 @@ function resample!(backend, nd::Nodes, vals, gp, L1, ::Val{D}) where {D}
          strides_of(map(Int32, P), Val(D)), prod(P), Val(D), Val(nd.W); ndrange=J * size(gp, D + 1))
 end
 
-# values from the grids g (periodic): by subproblems directly from g, else from the padded grids gp
+# values from the grids g (periodic): by subproblems directly from g (`gather_by_subs`), else from the
+# padded grids gp
 function resample_periodic!(backend, nd::Nodes, vals, g, gp, W, L1, ::Val{D}) where {D}
   sp = nd.subs
-  if sp === nothing
+  T = eltype(nd.ss)
+  if sp === nothing || !gather_by_subs(D, T)
     pad!(backend, gp, g, W, Val(D))
     resample!(backend, nd, vals, gp, L1, Val(D))
     return vals
   end
   nsub = length(sp.start)
   nsub == 0 && return vals
-  T = real(eltype(g))
-  gv = eltype(g) <: Complex ? reinterpret(T, vec(g)) : vec(g)
-  resample_sub_kernel!(backend, SUB_WORKGROUP)(vals, gv, nd.kernel, nd.offs, nd.ss, nd.perm, sp.start,
+  gv = eltype(g) <: Complex ? reinterpret(real(eltype(g)), vec(g)) : vec(g)
+  resample_sub_kernel!(backend, SUB_WORKGROUP)(vals, gv, grid_scales(g, T, Val(D)), nd.kernel, nd.offs, nd.ss, nd.perm, sp.start,
     sp.count, sp.bin, nsub, map(Int32, sp.nb), Int32(halo(W)[1]), map(Int32, size(g)[1:D]), L1, Val(D),
     Val(nd.W), Val(sp.B), Val(prod(sp.B .+ nd.W)), T, eltype(g), Val(true);
     ndrange=nsub * size(g, D + 1) * SUB_WORKGROUP)
@@ -679,8 +710,8 @@ function adjoint_sub!(backend, nd, g, vals, L1, h, ::Val{D}, ::Val{WRAP}) where 
   fill!(g, 0)
   nsub = length(sp.start)
   nsub == 0 && return g
-  T = real(eltype(g))
-  gv = eltype(g) <: Complex ? reinterpret(T, vec(g)) : vec(g)
+  T = eltype(nd.ss)
+  gv = eltype(g) <: Complex ? reinterpret(real(eltype(g)), vec(g)) : vec(g)
   adjoint_sub_kernel!(backend, SUB_WORKGROUP)(gv, nd.kernel, nd.offs, nd.ss, nd.perm, vals, sp.start,
     sp.count, sp.bin, nsub, map(Int32, sp.nb), Int32(h), map(Int32, size(g)[1:D]), L1, Val(D), Val(nd.W),
     Val(sp.B), Val(prod(sp.B .+ nd.W)), Val(SUB_CHUNK), T, eltype(g), acc_type(T), Val(WRAP);
@@ -810,9 +841,9 @@ end
 # fft = nothing: a core for the resampling stages only (the spreading of the NNFFT), without FFT
 # grids, FFT plans and correction factors.
 function NFFT.device_core(storage::Type{<:AbstractGPUArray}, k::Matrix, N::NTuple{D,Int}, Ñ::NTuple{D,Int}, W, φ,
-                          ::Type{T}, nthreads, L1, L3, fft) where {D,T}
+                          ::Type{T}, nthreads, L1, L3, fft; mixed=false) where {D,T}
   invphi = fft !== nothing ? NFFT.inv_kernel_ft(φ, W, N, Ñ, T, nthreads) : ntuple(_ -> T[], D)
-  nd = Nodes(storage, k, Ñ, Ñ .+ W, W, φ, T)
+  nd = Nodes(storage, k, Ñ, Ñ .+ W, W, φ, mixed ? Float32 : T)
   backend = KA.get_backend(nd.offs)
   gf = KA.zeros(backend, Complex{T}, (fft !== nothing ? Ñ : map(zero, Ñ))..., L1 * L3)
   gp = KA.zeros(backend, Complex{T}, (Ñ .+ W)..., L1 * L3)

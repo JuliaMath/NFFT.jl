@@ -23,6 +23,7 @@ size given as third argument, and its `window`, `W` and `σ` apply to its inner 
 | `tilesize` | edge length of the tiles the nodes are sorted into (expert option) |
 | `gridsize` | size Ñ of the oversampled grid, an integer or one per transformed dimension, at least σN and W; any size, not only the 2,3,5-smooth ones the planner takes (expert option, `plan_nfft` only) |
 | `measure` | `true`: time the four parameter sets of lowest predicted cost at plan time and keep the fastest |
+| `mixed` | `true`: window sums in single precision for a double precision NFFT on a GPU, if `reltol` is reached that way; see [GPU](@ref) |
 
 The first five are part of the [Abstract Interface](@ref) and mean the same for every
 implementation; the others are specific to NFFT.jl. An unknown option is an error, and so are
