@@ -522,7 +522,7 @@ end
 # o .+ (0:B+W-1), from the grid (with WRAP the periodic grid, else the padded one) into local memory,
 # then each work-item resamples nodes from the tile. Gathers from local memory are cheaper than from
 # the grid in global memory.
-@kernel function resample_sub_kernel!(vals, @Const(gv), gmax, K, @Const(offs), @Const(ss), @Const(perm),
+@kernel function resample_sub_kernel!(vals, @Const(gv), scales, K, @Const(offs), @Const(ss), @Const(perm),
                                       @Const(sstart), @Const(scount), @Const(sbin), nsub, nb, h, n, L1,
                                       ::Val{D}, ::Val{W}, ::Val{B}, ::Val{S}, ::Type{T}, ::Type{G},
                                       ::Val{WRAP}) where {D,W,B,S,T,G,WRAP}
@@ -546,7 +546,7 @@ end
     if all(map((x, y, m) -> x + y < m, o, t, P))
       re, im = grid_load(gv, Int(linear0(gi, n, Val(D))) + (l - 1) * Int(ng), G)
     end
-    @inbounds tre[i+1] = to_tile(re, gmax, l); @inbounds tim[i+1] = to_tile(im, gmax, l)
+    @inbounds tre[i+1] = to_tile(re, scales, l); @inbounds tim[i+1] = to_tile(im, scales, l)
     i += gs
   end
   @synchronize
@@ -557,20 +557,25 @@ end
     ws = node_weights(K, ss, q, Val(D))
     off = tile_offset(offs, q, o, Val(D))
     re, im = tile_gather(tre, tim, off, pstr, ws, Val(D), Val(W), G)
-    @inbounds vals[a0, perm[q], b0] = grid_value(eltype(vals), from_tile(re, gmax, l), from_tile(im, gmax, l))
+    @inbounds vals[a0, perm[q], b0] = grid_value(eltype(vals), from_tile(re, scales, l), from_tile(im, scales, l))
     a += gs
   end
 end
 
-# Largest |re|, |im| of every grid (1, L) for tiles in Float32 of a Float64 grid, whose range they do
-# not cover; nothing if both have the same precision.
-grid_max(g, ::Type{T}, ::Val{D}) where {T,D} = T === real(eltype(g)) ? nothing :
-  mapreduce(x -> max(abs(real(x)), abs(imag(x))), max, reshape(g, :, size(g, D + 1)); dims=1, init=zero(real(eltype(g))))
-@inline range_scale(gmax, l) = (m = @inbounds gmax[l]; ifelse(m < floatmin(m), one(m), m))
+# Scales of the grids (1, L) for tiles in Float32 of a Float64 grid, whose range they do not cover: the
+# largest |re|, |im| of every grid and its reciprocal (the kernel scales every tile point, and divisions in
+# Float64 are slow on many GPUs); nothing if both have the same precision.
+function grid_scales(g, ::Type{T}, ::Val{D}) where {T,D}
+  R = real(eltype(g))
+  T === R && return nothing
+  m = mapreduce(x -> max(abs(real(x)), abs(imag(x))), max, reshape(g, :, size(g, D + 1)); dims=1, init=zero(R))
+  m .= ifelse.(m .< floatmin(R), one(R), m)
+  m, inv.(m)
+end
 @inline to_tile(x, ::Nothing, l) = x
-@inline to_tile(x, gmax, l) = Float32(x / range_scale(gmax, l))
+@inline to_tile(x, scales, l) = Float32(x * @inbounds(scales[2][l]))
 @inline from_tile(x, ::Nothing, l) = x
-@inline from_tile(x, gmax, l) = x * range_scale(gmax, l)
+@inline from_tile(x, scales, l) = x * @inbounds(scales[1][l])
 
 # Kernels must not define closures over their local variables (they crash Metal's compiler): helpers.
 @inline tile_offset(offs, q, o, ::Val{D}) where {D} = ntuple(d -> @inbounds(offs[d, q]) - o[d], Val(D))
@@ -668,7 +673,7 @@ function resample_periodic!(backend, nd::Nodes, vals, g, gp, W, L1, ::Val{D}) wh
   nsub = length(sp.start)
   nsub == 0 && return vals
   gv = eltype(g) <: Complex ? reinterpret(real(eltype(g)), vec(g)) : vec(g)
-  resample_sub_kernel!(backend, SUB_WORKGROUP)(vals, gv, grid_max(g, T, Val(D)), nd.kernel, nd.offs, nd.ss, nd.perm, sp.start,
+  resample_sub_kernel!(backend, SUB_WORKGROUP)(vals, gv, grid_scales(g, T, Val(D)), nd.kernel, nd.offs, nd.ss, nd.perm, sp.start,
     sp.count, sp.bin, nsub, map(Int32, sp.nb), Int32(halo(W)[1]), map(Int32, size(g)[1:D]), L1, Val(D),
     Val(nd.W), Val(sp.B), Val(prod(sp.B .+ nd.W)), T, eltype(g), Val(true);
     ndrange=nsub * size(g, D + 1) * SUB_WORKGROUP)
