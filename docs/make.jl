@@ -40,26 +40,45 @@ makedocs(;
       "Python" => "python.md",
       "C" => "c.md",
     ],
-    "How-to Guides (Julia)" => [
-      "Transforms along Dimensions" => "generated/examples/directional.md",
-      "Real Data" => "generated/examples/rnfft.md",
-      "Cosine and Sine Transforms" => "generated/examples/real.md",
-      "Non-equidistant in Both Domains" => "generated/examples/nnfft.md",
-      "GPU" => "gpu.md",
-      "Density Compensation and Toeplitz" => "generated/examples/tools.md",
-      "Choosing Parameters" => "generated/examples/parameters.md",
-      "Stages of the NFFT" => "generated/examples/stages.md",
-      "Migrating from NFFT.jl 0.x" => "migration.md",
+    "How-To Guides (Julia)" => [
+      "Transforms" => [
+        "Transforms along Dimensions" => "generated/examples/directional.md",
+        "Real Data" => "generated/examples/rnfft.md",
+        "Cosine and Sine Transforms" => "generated/examples/real.md",
+        "Non-equidistant in Both Domains" => "generated/examples/nnfft.md",
+      ],
+      "Parameters and Devices" => [
+        "Choosing Parameters" => "generated/examples/parameters.md",
+        "GPU" => "gpu.md",
+      ],
+      "Methods on Top of the NFFT" => [
+        "Density Compensation and Toeplitz" => "generated/examples/tools.md",
+        "Stages of the NFFT" => "generated/examples/stages.md",
+      ],
+      "Custom Components" => [
+        "Implement the Abstract Interface" => "generated/examples/implement_interface.md",
+        "Add an FFT Backend" => "generated/examples/add_fft.md",
+      ],
+      "Migrating from NFFT.jl 0.14" => "migration.md",
     ],
     "Explanation" => [
-      "Mathematical Background" => "background.md",
-      "Accuracy and Parameters" => "generated/examples/accuracy.md",
-      "How NFFT.jl Works" => "internals.md",
-      "Performance" => "performance.md",
-      "Benchmark details" => "benchmarks.md",
+      "Theory" => [
+        "Mathematical Background" => "background.md",
+        "Accuracy and Parameters" => "generated/examples/accuracy.md",
+      ],
+      "Implementation" => [
+        "How NFFT.jl Works" => "internals.md",
+        "Performance" => "performance.md",
+        "Benchmark Details" => "benchmarks.md",
+      ],
     ],
     "Reference" => [
-      "API (Julia)" => "api.md",
+      "API" => [
+        "Plans and Transforms" => "api/plans.md",
+        "Windows and FFT" => "api/windows.md",
+        "Stages" => "api/stages.md",
+        "NFFTTools" => "api/tools.md",
+      ],
       "Abstract Interface" => "abstract.md",
     ],
   ],

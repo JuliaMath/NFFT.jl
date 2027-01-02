@@ -1,7 +1,7 @@
 name = "NFFTTools"
 uuid = "7424e34d-94f7-41d6-98a0-85abaf1b6c91"
 authors = ["Tobias Knopp <tobias@knoppweb.de> and contributors"]
-version = "0.4.0-DEV"
+version = "0.4.0"
 
 [deps]
 AbstractNFFTs = "7f219486-4aa7-41d6-80a7-e08ef20ceed7"
@@ -9,7 +9,7 @@ FFTL = "b53ef638-a7f0-46a4-97a9-16ee08a896af"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 
 [compat]
-AbstractNFFTs = "1"
+AbstractNFFTs = "0.10"
 FFTL = "0.3"
 LinearAlgebra = "1"
 julia = "1.10"

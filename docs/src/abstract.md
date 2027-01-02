@@ -1,3 +1,7 @@
+```@meta
+CurrentModule = NFFT
+```
+
 # Abstract Interface
 
 `AbstractNFFTs.jl` defines what an NFFT plan is, independent of how it is computed. NFFT.jl is one
@@ -59,41 +63,26 @@ Plan constructors take two kinds of keyword arguments:
 The [stage interface](@ref "Stages of the NFFT") is optional and meant for implementations that are
 built from the three classical stages.
 
-## Writing an implementation
+How a package implements the interface is shown in [Implement the Abstract Interface](@ref).
 
-An implementation defines a backend, a plan type and the operations:
+## Types and functions
 
-```julia
-struct MyBackend <: AbstractNFFTBackend end
-activate!() = AbstractNFFTs.set_active_backend!(MyBackend())
-backend() = MyBackend()
-__init__() = ismissing(AbstractNFFTs.active_backend()) && activate!()
-
-mutable struct MyPlan{T,D,R} <: AbstractNFFTPlan{T,D,R}
-  ...
-end
-
-function AbstractNFFTs.plan_nfft(b::MyBackend, k::AbstractMatrix, N::Dims; kwargs...)
-  g, rest = generic_options(k, N; kwargs...)     # reltol, dims, eltype, storage, nthreads
-  check_options(b, rest, (:myoption,))           # reject everything else
-  ...
-end
-
-AbstractNFFTs.size_in(p::MyPlan) = ...
-AbstractNFFTs.size_out(p::MyPlan) = ...
-AbstractNFFTs.nodes(p::MyPlan) = ...
-AbstractNFFTs.backend(p::MyPlan) = MyBackend()
-AbstractNFFTs.nodes!(p::MyPlan, k) = ...
-AbstractNFFTs.accuracy(p::MyPlan) = ...
-LinearAlgebra.mul!(fHat, p::MyPlan, f) = ...
-LinearAlgebra.mul!(f, p::AbstractNFFTs.AdjointPlan{<:MyPlan}, fHat) = ...
+```@docs
+AbstractFTPlan
+AbstractComplexFTPlan
+AbstractRealFTPlan
+AbstractNFFTPlan
+AbstractNNFFTPlan
+AbstractNFCTPlan
+AbstractNFSTPlan
+AbstractRNFFTPlan
+AbstractNFFTs.AdjointPlan
+AbstractNFFTs.set_active_backend!
+AbstractNFFTs.active_backend
+AbstractNFFTs.backend
+DEFAULT_RELTOL
+default_reltol
+GenericOptions
+generic_options
+check_options
 ```
-
-In the type parameters, `T` is the real element type of the data, `D` the number of dimensions
-of the input and `R` that of the output (`R = 1` without batch dimensions). Everything else,
-`*`, `nfft`, `size` and the rules for automatic differentiation (ChainRules for Zygote, Enzyme),
-is derived from these functions.
-
-The test suite of NFFT.jl contains contract tests (`test/contract.jl`) that check an implementation
-against the NDFT, for several tolerances `reltol` and with batch dimensions (`dims`); they take a
-plan constructor as an argument and can be run against any backend.

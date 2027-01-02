@@ -1,4 +1,4 @@
-# Benchmark details
+# Benchmark Details
 
 The measurements behind the [Performance](@ref) page and more: the CPU suites with the M1 Max as
 reference machine and the Zen 3 machine, single precision, the GPU comparisons, and the explorer
@@ -214,7 +214,7 @@ The [Explorer](@ref) also holds measurements without a figure of their own:
 - **Node distributions** (suite `nodes`): uniform, radial spokes through the centre (as in MRI)
   and nodes clustered in the centre (normal distribution) change the time of each library by less
   than 15 %.
-- **NFFT.jl 0.14** (suite `history`): at the same requested tolerance NFFT.jl 1.0 is up to 4.8×
+- **NFFT.jl 0.14** (suite `history`): at the same requested tolerance NFFT.jl 0.15 is up to 4.8×
   faster in the direct and up to 14× faster in the adjoint transform (2D with 8 threads, where 0.14
   used FFTW's slow threaded `ESTIMATE` plans); 0.14 misses its tolerance by a factor of 3–4, so at
   equal error the factors are larger.
@@ -242,7 +242,7 @@ julia benchmark/bench.jl run metal                 # Apple GPU, with mlx-nufft
 julia benchmark/bench.jl run cuda                  # Nvidia GPU; cuFINUFFT: benchmark/cufinufft_bench.py
 julia benchmark/bench.jl run decomposition         # parameter and implementation factors
 julia benchmark/bench.jl run fftflags              # the other libraries with ESTIMATE and MEASURE
-julia benchmark/bench.jl ab v1.0.0                 # the working tree against a release
+julia benchmark/bench.jl ab v0.15.0                # the working tree against a release
 ```
 
 Each library runs in its own process and environment, with its default parameters apart from

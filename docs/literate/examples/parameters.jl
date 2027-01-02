@@ -44,8 +44,8 @@ relerr(pg), accuracy(pg)
 
 # ## Let FFTW measure its plans
 #
-# The FFT on the oversampled grid uses FFTW. `fft = FFTWBackend(flags=FFTW.MEASURE)` lets FFTW
-# measure its plans, which takes longer when creating the NFFT plan:
+# The FFT on the oversampled grid uses FFTL.jl by default. `fft = FFTWBackend(flags=FFTW.MEASURE)`
+# takes FFTW instead and lets it measure its plans, which takes longer when creating the NFFT plan:
 #
 # ```julia
 # using FFTW

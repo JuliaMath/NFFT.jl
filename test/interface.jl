@@ -58,6 +58,14 @@ struct OtherBackend <: AbstractNFFTs.AbstractNFFTBackend end
     AbstractNFFTs.set_active_backend!(b)
   end
 
+  # a transform that a backend does not have
+  for plan in (plan_nfft, plan_rnfft, plan_nfct, plan_nfst), (x, M) in ((k, N), (rand(5), 8), (rand(5), (8,)))
+    @test_throws "OtherBackend does not implement $plan" plan(OtherBackend(), x, M)
+  end
+  @test_throws "OtherBackend does not implement plan_nnfft" plan_nnfft(OtherBackend(), k, k)
+  @test_throws "OtherBackend does not implement plan_nnfft" plan_nnfft(OtherBackend(), rand(5), rand(4))
+  @test_throws "OtherBackend does not implement plan_nfft" nfft(OtherBackend(), k, randn(ComplexF64, N))
+
   # every plan knows the backend that made it
   for p in (plan_nfft(k, N), plan_rnfft(k, N), plan_nnfft(k, rand(2, 7) .* 4), plan_nfct(kr, N),
             plan_nfst(kr, N), NDFTPlan(k, N), NDCTPlan(kr, N), NDSTPlan(kr, N), NNDFTPlan(k, k))

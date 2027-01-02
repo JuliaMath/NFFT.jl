@@ -3,11 +3,11 @@
 ###################################################################
 
 """
-    calculateToeplitzKernel(shape, tr::AbstractMatrix{T}; weights = nothing, fftplan = plan_fft(zeros(Complex{T}, 2 .* shape)), kwargs...)
+    calculateToeplitzKernel([backend,] shape, tr::AbstractMatrix{T}; weights = nothing, fftplan = plan_fft(zeros(Complex{T}, 2 .* shape)), kwargs...)
 
 Calculate the kernel for an implementation of the Gram matrix ``A^{\\mathsf{H}} A``, or of ``A^{\\mathsf{H}} W A`` with ``W = \\operatorname{diag}(w)`` for given `weights` ``w`` (e.g. density compensation), that utilizes its Toeplitz structure. The output is an array of twice the size of `shape`, as the Toeplitz trick requires an oversampling factor of 2 (cf. [Wajer, F. T. A. W., and K. P. Pruessmann. "Major speedup of reconstruction for sensitivity encoding with arbitrary trajectories." Proc. Intl. Soc. Mag. Res. Med. 2001.](https://cds.ismrm.org/ismrm-2001/PDF3/0767.pdf)). The type of the kernel is `Complex{T}`, i.e. the complex of the k-space trajectory's type; for speed and memory efficiency, call this function with `Float32.(tr)`, and the kernel will also be `Float32`.
 
-The kernel is computed with an adjoint NFFT of the active AbstractNFFTs backend (e.g. NFFT.jl after `using NFFT`).
+The kernel is computed with an adjoint NFFT of `backend`, by default the active AbstractNFFTs backend (e.g. NFFT.jl after `using NFFT`). For the kernel of an existing plan `p`, `AbstractNFFTs.backend(p)` gives the backend that made it.
 
 # Required Arguments
 - `shape::NTuple(Int)`: size of the image; e.g. `(256, 256)` for 2D imaging, or `(256,256,128)` for 3D imaging
@@ -33,8 +33,9 @@ julia> y = randn(ComplexF32, Nx, Nx);
 julia> convolveToeplitzKernel!(y, λ);
 ```
 """
-function calculateToeplitzKernel(shape, tr::AbstractMatrix{T}; weights = nothing, fftplan = plan_fft(zeros(Complex{T}, 2 .* shape)), kwargs...) where {T}
-    p = plan_nfft(tr, 2 .* shape; kwargs...)
+calculateToeplitzKernel(shape, tr::AbstractMatrix; kwargs...) = calculateToeplitzKernel(active_backend(), shape, tr; kwargs...)
+function calculateToeplitzKernel(b::Union{Missing,AbstractNFFTBackend}, shape, tr::AbstractMatrix{T}; weights = nothing, fftplan = plan_fft(zeros(Complex{T}, 2 .* shape)), kwargs...) where {T}
+    p = plan_nfft(b, tr, 2 .* shape; kwargs...)
     eigMat = adjoint(p) * kernel_weights(tr, weights)
     return fftplan * fftshift(eigMat)
 end

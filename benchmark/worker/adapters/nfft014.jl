@@ -1,4 +1,4 @@
-# NFFT.jl 0.14, the last release before 1.0: NFFT only.
+# NFFT.jl 0.14, the last release before the rewrite (0.15): NFFT only.
 import NFFT, FFTW
 using LinearAlgebra: mul!
 

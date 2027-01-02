@@ -27,6 +27,9 @@ export nfft, nfft_adjoint, nfct, nfct_transpose, nfst, nfst_transpose
 # options shared by all implementations
 export DEFAULT_RELTOL, default_reltol, GenericOptions, generic_options, check_options
 
+# `public` needs Julia 1.11
+VERSION >= v"1.11" && eval(Meta.parse("public set_active_backend!, active_backend, backend, AdjointPlan"))
+
 include("misc.jl")
 include("interface.jl")
 include("derived.jl")

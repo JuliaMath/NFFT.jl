@@ -3,30 +3,22 @@
 This package provides a Julia implementation of the Non-equidistant Fast Fourier Transform (NFFT)
 that runs multi-threaded on the CPU and on GPUs (CUDA, AMD, Apple) from the same code base.
 
-[![](https://img.shields.io/badge/docs-stable%20(0.14)-blue.svg)](https://JuliaMath.github.io/NFFT.jl/stable)
-[![](https://img.shields.io/badge/docs-dev%20(1.0)-blue.svg)](https://JuliaMath.github.io/NFFT.jl/dev)
+[![](https://img.shields.io/badge/docs-stable-blue.svg)](https://JuliaMath.github.io/NFFT.jl/stable)
+[![](https://img.shields.io/badge/docs-dev-blue.svg)](https://JuliaMath.github.io/NFFT.jl/dev)
 [![Build status](https://github.com/JuliaMath/NFFT.jl/workflows/CI/badge.svg)](https://github.com/JuliaMath/NFFT.jl/actions)
 [![codecov.io](http://codecov.io/github/JuliaMath/NFFT.jl/coverage.svg?branch=main)](http://codecov.io/github/JuliaMath/NFFT.jl?branch=main)
 
-> [!IMPORTANT]
-> **`main` is NFFT.jl 1.0**, a new implementation with a new interface (AbstractNFFTs 1.0), merged
-> in [PR #177](https://github.com/JuliaMath/NFFT.jl/pull/177). It is not released yet and its
-> interface may still change. Feedback and discussion: [issues](https://github.com/JuliaMath/NFFT.jl/issues).
+> [!NOTE]
+> **Towards version 1.0.** NFFT.jl 0.15 is a new implementation with a new interface
+> (AbstractNFFTs 0.10). The releases from 0.15 on lead to 1.0 and
+> serve as its release candidates: the interface can still change in response to
+> [feedback](https://github.com/JuliaMath/NFFT.jl/issues).
 >
-> - `Pkg.add("NFFT")` installs the released version 0.14. Its documentation is
->   [stable](https://JuliaMath.github.io/NFFT.jl/stable), its code on the branch
->   [`release-0.14`](https://github.com/JuliaMath/NFFT.jl/tree/release-0.14).
-> - The [development documentation](https://JuliaMath.github.io/NFFT.jl/dev) describes 1.0,
->   including a [migration guide](https://JuliaMath.github.io/NFFT.jl/dev/migration/)
->   and [benchmarks](https://JuliaMath.github.io/NFFT.jl/dev/performance/) against FINUFFT and ducc.
->
-> To try the development version (AbstractNFFTs 1.0 is not registered yet, so it comes first):
-> ```
-> pkg> add https://github.com/JuliaMath/NFFT.jl:lib/AbstractNFFTs
-> pkg> add https://github.com/JuliaMath/NFFT.jl
-> ```
+> The [migration guide](https://JuliaMath.github.io/NFFT.jl/dev/migration/) lists what changed.
+> Version 0.14 has its own [documentation](https://JuliaMath.github.io/NFFT.jl/v0.14) and the branch
+> [`release-0.14`](https://github.com/JuliaMath/NFFT.jl/tree/release-0.14).
 
-## What is new in 1.0
+## What is new in 0.15
 
 - **One accuracy parameter**: `plan_nfft(k, N; reltol=1e-8)` chooses window, window width and
   oversampling factor at the lowest predicted cost; `accuracy(p)` reports what it expects.

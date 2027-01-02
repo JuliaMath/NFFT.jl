@@ -7,7 +7,7 @@ on an Nvidia GPU and with [mlx-nufft](https://github.com/martinlachaine/mlx-nuff
 All numbers come from the benchmark suite in `benchmark/` of the repository and can be reproduced
 with it (see [Reproducing](@ref)). This page shows four figures; the CPU suites (node density,
 problem size, threads, batches, real data, NNFFT), single precision, the GPU comparisons in detail
-and all measurements are on the page [Benchmark details](@ref).
+and all measurements are on the page [Benchmark Details](@ref).
 
 | Platform | Machine | Other libraries | Data |
 |:--|:--|:--|:--|
@@ -25,7 +25,7 @@ Unless stated otherwise ``J = |\bm{N}|`` uniformly random nodes, ``\bm{N} = 2^{1
 3D, ``\bm{N} = 64^3``, double precision: time against measured error of each library on the M1 Max
 CPU (dashed, crosses) and on the A6000 GPU (solid, circles); for each library the fastest time for
 each error it reaches. The Zen 3 CPU is left out of this figure for readability; its curves are on
-the [Benchmark details](@ref "Zen 3") page.
+the [Benchmark Details](@ref "Zen 3") page.
 
 ![Time against error, 3D](assets/benchmarks/headline.svg)
 
@@ -51,7 +51,7 @@ is the closest competitor: medians 1.0–2.2 on the M1 Max; on Zen 3 1.4–1.5 i
 0.70 in the 3D direct transform (range 0.66–0.92). On the A6000 cuFINUFFT is ahead in the 2D
 adjoint (0.87, range 0.51–1.1) and behind elsewhere, in the 3D adjoint by up to 22×. The same
 overview in single precision, with mlx-nufft on the M1 Max GPU, is on the
-[Benchmark details](@ref "Overview in single precision") page.
+[Benchmark Details](@ref "Overview in single precision") page.
 
 ## Delivered error
 
@@ -113,4 +113,4 @@ than the M1 Max CPU in 1D, 2D and the 3D direct transform, and about as fast in 
   receives.
 
 Everything else, including the explorer with all measurements and the commands to reproduce them,
-is on the page [Benchmark details](@ref).
+is on the page [Benchmark Details](@ref).
