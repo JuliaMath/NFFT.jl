@@ -50,6 +50,12 @@ using FFTW
   convolveToeplitzKernel!(x, Ka, plan_fft(xOS1; flags = FFTW.MEASURE), plan_ifft(xOS1; flags = FFTW.MEASURE), xOS1, xOS2)
   @test x ≈ xN rtol = 1e-4
 
+  # an explicit backend is used whatever backend is active
+  with(nfft_backend => missing) do
+    @test calculateToeplitzKernel(NFFT.backend(), (Nx, Nx), trj; reltol = 1e-5) ≈ Ka rtol = 1e-5
+    @test_throws "No default backend" calculateToeplitzKernel((Nx, Nx), trj)
+  end
+
   # with weights the Toeplitz product equals Aᴴ diag(w) A
   w = rand(rng, Float32, size(trj, 2))
   Kw = calculateToeplitzKernel((Nx, Nx), trj; weights = w, reltol = 1e-5)

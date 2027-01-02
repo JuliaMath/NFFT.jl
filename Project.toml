@@ -1,7 +1,7 @@
 name = "NFFT"
 uuid = "efe261a4-0d2b-5849-be55-fc731d526b0d"
 authors = ["Tobias Knopp <tobias@knoppweb.de> and contributors"]
-version = "1.0.0-DEV"
+version = "0.15.0"
 
 [deps]
 AbstractNFFTs = "7f219486-4aa7-41d6-80a7-e08ef20ceed7"
@@ -27,7 +27,7 @@ NFFTSparseArraysExt = "SparseArrays"
 
 [compat]
 AbstractFFTs = "1"
-AbstractNFFTs = "1"
+AbstractNFFTs = "0.10"
 Aqua = "0.8"
 DoubleFloats = "1, 2.0"
 Enzyme = "0.13"

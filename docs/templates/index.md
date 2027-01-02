@@ -3,10 +3,11 @@
 *Fast Fourier transforms at non-equidistant nodes: a Julia package for CPUs and GPUs, and a library
 for Python and C compiled from the same code.*
 
-!!! warning "Development version"
-    This documentation describes NFFT.jl 1.0, which is on `main` and not released yet.
-    `Pkg.add("NFFT")` installs version 0.14, documented
-    [here](https://JuliaMath.github.io/NFFT.jl/stable). See [Migrating from NFFT.jl 0.x](@ref).
+!!! note "Towards version 1.0"
+    Version 0.15 is a new implementation with a new interface. The releases from 0.15 on lead to 1.0 and
+    serve as its release candidates: the interface can still change in response to
+    [feedback](https://github.com/JuliaMath/NFFT.jl/issues). For code written for
+    earlier versions see [Migrating from NFFT.jl 0.14](@ref).
 
 NFFT.jl computes the non-equidistant fast Fourier transform (NFFT, also called NUFFT, or gridding in
 MRI): a discrete Fourier transform where the nodes in one domain do not lie on a grid. It is
@@ -64,7 +65,7 @@ as the Julia package. Its interface is experimental and covers the core transfor
 | NNFFT | ✓ | ✓ | ✓ | ✓ |
 | GPUs | ✓ | – | – | – |
 | stages, density compensation, Toeplitz | ✓ | – | – | – |
-| status | 1.0 (in development) | experimental | experimental | experimental |
+| status | release candidate for 1.0 | experimental | experimental | experimental |
 
 ## What NFFT.jl offers
 
@@ -121,7 +122,8 @@ The documentation follows the [Diátaxis](https://diataxis.fr) structure:
 - [Density Compensation and Toeplitz Kernels](@ref): `NFFTTools.jl`.
 - [Choosing Parameters](@ref): window, width, oversampling and FFT planning by hand.
 - [Stages of the NFFT](@ref): calling the stages one by one.
-- [Migrating from NFFT.jl 0.x](@ref): what changed in version 1.0.
+- [Implement the Abstract Interface](@ref) and [Add an FFT Backend](@ref): using another NFFT or FFT.
+- [Migrating from NFFT.jl 0.14](@ref): what changed in version 0.15.
 
 **Explanation**, for understanding:
 - [Mathematical Background](@ref): the transforms and the three stages of the algorithm.
@@ -131,8 +133,9 @@ The documentation follows the [Diátaxis](https://diataxis.fr) structure:
 - [Performance](@ref): NFFT.jl against FINUFFT, ducc and NonuniformFFTs.jl.
 
 **Reference**, to look things up:
-- [API](@ref): all exported functions and types.
-- [Abstract Interface](@ref): `AbstractNFFTs.jl` and how to write an implementation.
+- [Plans and Transforms](@ref), [Windows and FFT](@ref), [Stages](@ref) and [NFFTTools](@ref): all
+  exported functions and types.
+- [Abstract Interface](@ref): `AbstractNFFTs.jl`, which several implementations share.
 
 ## Citing
 

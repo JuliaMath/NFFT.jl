@@ -12,6 +12,10 @@ export NFFTBackend, NFFTPlan, NFCTPlan, NFSTPlan, RNFFTPlan, NNFFTPlan, NDFTPlan
 export AbstractWindow, KaiserBessel, ExpSemicircle, CustomWindow
 export AbstractFFTBackend, FFTWBackend, FFTABackend, FFTLBackend, AbstractFFTsBackend
 
+# `public` needs Julia 1.11
+VERSION >= v"1.11" && eval(Meta.parse("public activate!, backend, parameters, calibrate_cost, set_cost_model!, " *
+                                      "pass_plan, apply_pass!, planning"))
+
 """
     NFFTBackend()
 

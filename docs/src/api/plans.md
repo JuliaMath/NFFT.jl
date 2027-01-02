@@ -2,7 +2,7 @@
 CurrentModule = NFFT
 ```
 
-# API
+# Plans and Transforms
 
 ## Options
 
@@ -30,7 +30,7 @@ implementation; the others are specific to NFFT.jl. An unknown option is an erro
 `fft`, `tilesize` and `gridsize` for plans on a GPU. How to use
 `window`, `W`, `σ` and `fft` is shown in [Choosing Parameters](@ref).
 
-## Plans and transforms
+## Functions and types
 
 ```@docs
 plan_nfft
@@ -46,7 +46,6 @@ NNFFTPlan
 NFFTBackend
 NFFT.parameters
 accuracy
-AbstractNFFTs.AdjointPlan
 NFFT.calibrate_cost
 NFFT.set_cost_model!
 nodes
@@ -63,52 +62,6 @@ nfst
 nfst_transpose
 ```
 
-## Windows and FFT
-
-```@docs
-AbstractWindow
-KaiserBessel
-ExpSemicircle
-CustomWindow
-AbstractFFTBackend
-FFTWBackend
-FFTABackend
-FFTLBackend
-AbstractFFTsBackend
-```
-
-## Stages
-
-```@docs
-oversampled_size
-spectrum_size
-resampling_correction!
-oversampled_fft!
-resampling!
-resampling_adjoint!
-oversampled_bfft!
-resampling_correction_adjoint!
-Main.SparseArrays.sparse(::NFFTPlan)
-```
-
-## NFFTTools
-
-```@meta
-CurrentModule = NFFTTools
-```
-
-```@docs
-sdc
-sdc!
-calculateToeplitzKernel
-calculateToeplitzKernel!
-convolveToeplitzKernel!
-```
-
-```@meta
-CurrentModule = NFFT
-```
-
 ## Direct transforms
 
 ```@docs
@@ -116,30 +69,4 @@ NDFTPlan
 NDCTPlan
 NDSTPlan
 NNDFTPlan
-```
-
-## Abstract interface
-
-```@docs
-AbstractFTPlan
-AbstractComplexFTPlan
-AbstractRealFTPlan
-AbstractNFFTPlan
-AbstractNNFFTPlan
-AbstractNFCTPlan
-AbstractNFSTPlan
-AbstractRNFFTPlan
-AbstractNFFTs.set_active_backend!
-AbstractNFFTs.active_backend
-AbstractNFFTs.backend
-DEFAULT_RELTOL
-default_reltol
-GenericOptions
-generic_options
-check_options
-```
-
-## Index
-
-```@index
 ```

@@ -21,6 +21,8 @@ $(planfunc)(b::AbstractNFFTBackend, k::AbstractVector, N::Union{Integer,Dims}; k
 $(planfunc)(b::AbstractNFFTBackend, k::AbstractMatrix, N::Integer; kwargs...) =
     $(planfunc)(b, k, (Int(N),); kwargs...)
 
+$(planfunc)(b::AbstractNFFTBackend, ::AbstractMatrix, ::Dims; kwargs...) = not_implemented_error(b, $(planfunc))
+
 $(planfunc)(::Missing, args...; kwargs...) = no_backend_error()
 end
 end
@@ -94,6 +96,8 @@ plan_nnfft
 plan_nnfft(k::AbstractVecOrMat, y::AbstractVecOrMat, N::Dims...; kwargs...) = plan_nnfft(active_backend(), k, y, N...; kwargs...)
 plan_nnfft(b::AbstractNFFTBackend, k::AbstractVector, y::AbstractVector, N::Dims...; kwargs...) =
     plan_nnfft(b, reshape(k, 1, :), reshape(y, 1, :), N...; kwargs...)
+plan_nnfft(b::AbstractNFFTBackend, ::AbstractMatrix, ::AbstractMatrix, ::Dims...; kwargs...) =
+    not_implemented_error(b, plan_nnfft)
 plan_nnfft(::Missing, args...; kwargs...) = no_backend_error()
 
 

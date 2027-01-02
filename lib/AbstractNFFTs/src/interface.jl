@@ -41,6 +41,9 @@ function no_backend_error()
   )
 end
 
+not_implemented_error(b, planfunc) =
+  throw(ArgumentError("the backend $(nameof(typeof(b))) does not implement $planfunc"))
+
 """
     AbstractFTPlan{T,D,R}
 

@@ -2,13 +2,9 @@
     AbstractFFTBackend
 
 FFT used for the oversampled grid by NFFT plans (and the NNFFT): batched 1D transforms along one
-dimension of an array view, in place as seen from NFFT.jl. A backend `B` implements
-
-* `NFFT.pass_plan(::B, ::Val{K}, v, d)`: a plan for the transform of the view `v` along dimension
-  `d`, forward for `K = -1`, unnormalised backward for `K = 1`
-* `NFFT.apply_pass!(plan, v)`: apply it to `v` in place (default: `plan * v`, an in-place plan)
-* optionally `NFFT.planning(f, ::B, nthreads)`: run the planning `f()` with `nthreads` threads per
-  plan (default: `f()`)
+dimension of an array view, in place as seen from NFFT.jl. A package adds an FFT by a subtype with a
+method of [`NFFT.pass_plan`](@ref) and, where the defaults do not fit, of [`NFFT.apply_pass!`](@ref)
+and [`NFFT.planning`](@ref); see [Add an FFT Backend](@ref).
 
 The real transforms (RNFFT, NFCT, NFST) run with every backend: FFTW has native real and
 real-to-real plans, the others through complex FFTs of the same length (`ComplexRealFFT`) and
@@ -58,11 +54,32 @@ through FFTL's KernelAbstractions kernels.
 """
 struct AbstractFFTsBackend <: AbstractFFTBackend end
 
+"""
+    NFFT.pass_plan(fft::AbstractFFTBackend, ::Val{K}, v, d)
+
+Plan for the transforms of the array view `v` along its dimension `d`: forward for `K = -1`,
+unnormalised backward for `K = 1`. NFFT.jl makes one plan per view and never applies the same plan
+from two tasks at once, so a plan may hold a buffer.
+"""
+function pass_plan end
 pass_plan(::AbstractFFTsBackend, args...) =
   throw(ArgumentError("AbstractFFTsBackend is for plans with a GPU array type as storage"))
 pass_plan(fft::AbstractFFTBackend, args...) =
   throw(ArgumentError("the FFT backend $(nameof(typeof(fft))) is not available; load FFTW for FFTWBackend, FFTA for FFTABackend"))
+
+"""
+    NFFT.apply_pass!(plan, v)
+
+Apply a plan of [`NFFT.pass_plan`](@ref) to the view `v` in place. Default: `plan * v`, for plans
+that work in place.
+"""
 apply_pass!(plan, v) = (plan * v; nothing)
+
+"""
+    NFFT.planning(f, fft::AbstractFFTBackend, nthreads)
+
+Run the planning `f()` such that every plan made in it uses `nthreads` threads. Default: `f()`.
+"""
 planning(f, ::AbstractFFTBackend, nthreads) = f()
 
 # FFTL (the default, a hard dependency): the pass interface with run-time kernels. Their plan type
